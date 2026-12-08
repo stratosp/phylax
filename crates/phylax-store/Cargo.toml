@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 phylax-core.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [lints]
 workspace = true
