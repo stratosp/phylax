@@ -7,8 +7,9 @@
 use std::fs;
 
 use phylax_core::Status;
+use phylax_core::roots::Roots;
 
-use crate::{CheckResult, Roots};
+use crate::CheckResult;
 
 const ID: &str = "secure-boot";
 const TITLE: &str = "Secure Boot";

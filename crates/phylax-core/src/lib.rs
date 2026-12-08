@@ -2,6 +2,7 @@
 //! configuration model, event model and rules engine.
 
 pub mod config;
+pub mod roots;
 
 use std::fmt;
 
