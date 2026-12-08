@@ -2,9 +2,10 @@
 
 A lightweight persistence monitor for Arch Linux and CachyOS desktops: BlockBlock for Linux.
 
-Phylax (Greek for *guardian*) alerts you within about a second when something sets itself
-up to run at boot or login, tells you whether pacman put it there, and lets you revert it
-with one click. Around that core it checks your installed AUR packages against known-bad
+Phylax (Greek for *guardian*) stops untrusted programs from setting themselves up to run
+at boot or login. Updates through pacman and apps from the official repos go through
+untouched; anything else is blocked and you're asked, in plain language, whether to allow
+it. Around that core it checks your installed AUR packages against known-bad
 lists, scans the files a suspicious entry would run, and reports a few Arch-specific
 security settings. The always-on core daemon is designed to idle under 25 MB of RAM.
 
@@ -20,9 +21,9 @@ they build.
 
 | Module | What it gives you |
 | --- | --- |
-| **Persistence monitor** (core) | An alert within about a second when something adds itself to run at boot or login (systemd units, autostart entries, shell rc files, `authorized_keys`, `ld.so.preload`), showing which package created it, with one-click Allow or Revert |
+| **Persistence monitor** (core) | Blocks untrusted writes to startup locations (systemd units, autostart entries, cron, `authorized_keys`, `ld.so.preload`, `sudoers`, `pam.d`) using BPF-LSM, and asks you; shell profiles and launchers get an alert with one-click Revert. Falls back to alert-and-revert if the kernel doesn't allow blocking |
 | Package trust | `phylax packages`: checks installed AUR packages against community lists of known-malicious packages, and shows verdicts from your AUR scanner |
-| Targeted scans | ClamAV and YARA-X on the files a suspicious entry points at, with quarantine; ClamAV is never kept running |
+| Targeted scans | ClamAV, YARA-X and the daily Phylax detection feed on the files a suspicious entry points at, with quarantine; nothing is kept running between scans |
 | Posture checks | A traffic-light report: updates, blocklisted packages, AUR scanner present, Secure Boot, disk encryption, snapshots, open ports, SSH keys, Flatpak permissions |
 | Behaviour sensor (optional) | eBPF-based behaviour rules using Kunai's event stream |
 

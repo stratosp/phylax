@@ -6,7 +6,8 @@ Read this file fully before changing anything.
 ## What this project is
 
 Phylax is a lightweight persistence monitor for Arch Linux and CachyOS desktops, written
-in Rust. Its core watches persistence locations and offers one-click revert; around that
+in Rust. Its core blocks untrusted writes to startup locations with BPF-LSM (ADR 0003),
+falling back to alert-and-revert; around that
 it checks installed AUR packages against blocklists, scans the files its events point at
 and reports Arch-specific posture. It deliberately does **not** duplicate ClamUI
 (interactive scanning, security audit) or AUR scanners such as aur-scanner and pkgwatch
@@ -40,7 +41,8 @@ commit. CI runs the same commands.
 | `crates/phylax-posture` | One module per posture check | M0 |
 | `crates/phylax-sensors` | inotify watcher, pacman transaction window, SUID sweep | M1 |
 | `crates/phylax-pkgtrust` | AUR scanner integration, blocklist checks, package provenance | M1–M2 |
-| `crates/phylax-scan` | Targeted scans: clamd/clamscan client, YARA-X, quarantine | M3 |
+| `crates/phylax-scan` | Targeted scans: clamd/clamscan client, YARA-X, quarantine, detection-feed client | M3, M3b |
+| `crates/phylax-bpf` (planned) | BPF-LSM blocking programs, built for the BPF target with aya-ebpf; not a workspace member | M1 |
 | `bins/phylaxd` | Always-on, read-only daemon | M0–M1 |
 | `bins/phylax-actiond` | Privileged helper for allow/revert/quarantine (polkit-gated) | M1 |
 | `bins/phylax-notify` | Session notifications and tray | M1 |
@@ -58,14 +60,17 @@ One agent should own one crate per task. Changes that cross crates go through
 
 1. **Resource budget.** `phylaxd` must idle under 25 MB RSS and near 0% CPU;
    `phylax-notify` under 10 MB. No polling loops: use inotify, D-Bus signals and
-   systemd timers. Heavy tools (clamd, lynis, rkhunter) are never kept resident by default.
+   systemd timers. Heavy tools (clamd, lynis, rkhunter) are never kept resident by default,
+   and detection-feed rules are loaded only during a scan.
 2. **No network in root processes.** `phylaxd` and `phylax-actiond` never open network
-   sockets (the unit sets `PrivateNetwork=yes`). Network lookups (VirusTotal, AUR
-   blocklists, OSV) live in the CLI/GUI, run as the user, and are opt-in.
+   sockets (the unit sets `PrivateNetwork=yes`). Network access (blocklists, detection
+   feed, CIRCL, VirusTotal, MalwareBazaar) lives in the CLI/GUI, runs as the user, and
+   follows the online-checks switch. Files are never uploaded.
 3. **Read-only daemon.** `phylaxd` never writes outside `/var/lib/phylax`. Every change to
    the system goes through `phylax-actiond` after a polkit check.
-4. **No `unsafe`.** `unsafe_code` is forbidden workspace-wide. If FFI is unavoidable,
-   propose it in an ADR first.
+4. **No `unsafe`.** `unsafe_code` is forbidden workspace-wide. The single exception is
+   `crates/phylax-bpf` (kernel-side eBPF programs, ADR 0003), where every `unsafe` block
+   needs a `// SAFETY:` comment. Any other FFI needs its own ADR first.
 5. **Licences.** Phylax is GPL-3.0-or-later. Never link GPL-2.0-only code (for example
    libclamav): talk to `clamd` over its socket. New dependencies must pass `cargo deny`
    and be justified in the PR description (what it does, its size, why not std).
@@ -93,8 +98,11 @@ One agent should own one crate per task. Changes that cross crates go through
 
 - M0 in progress. Done: workspace skeleton, CI, Secure Boot posture check, `phylax posture`.
 - Next M0 tasks: D-Bus interface in `phylax-dbus`; config model in `phylax-core`; store
-  schema; remaining posture checks (system updated, disk encryption, snapshots, network
-  listeners, SSH key passphrases, Flatpak permissions, companion tools present);
+  schema; remaining posture checks (system updated, BPF-LSM active, disk encryption, snapshots,
+  network listeners, SSH key passphrases, Flatpak permissions, companion tools present);
   `phylaxd` exporting `GetStatus` and `GetPosture`.
-- Then M1, the headline feature: the persistence monitor (see `docs/ARCHITECTURE.md` §4A).
+- Then M1, the headline feature: the persistence monitor with BPF-LSM blocking (see
+  `docs/ARCHITECTURE.md` §1a and §4A, ADR 0003).
+- Product decisions (audience, trust, approvals, first run, accounts, GUI, online
+  features, distribution) are in `docs/ARCHITECTURE.md` §1a and ADR 0004.
 - Blocklist and AUR scanner posture checks arrive with M2, once their formats are verified.
