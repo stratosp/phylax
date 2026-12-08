@@ -1,6 +1,6 @@
 [package]
-name = "phylax-pkgcheck"
-description = "Phylax PKGBUILD and install-script analyser"
+name = "phylax-pkgtrust"
+description = "Phylax package trust: AUR scanner integration, blocklist checks of installed packages, provenance for persistence events"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

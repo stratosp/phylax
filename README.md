@@ -1,11 +1,17 @@
 # Phylax
 
-Lightweight desktop security for Arch Linux and CachyOS.
+A lightweight persistence monitor for Arch Linux and CachyOS desktops: BlockBlock for Linux.
 
-Phylax (Greek for *guardian*) watches the places malware uses to persist, checks AUR
-packages before they build, runs ClamAV scans only when they are needed, and reports
-your system's security posture. The always-on core daemon is designed to idle under
-25 MB of RAM.
+Phylax (Greek for *guardian*) alerts you within about a second when something sets itself
+up to run at boot or login, tells you whether pacman put it there, and lets you revert it
+with one click. Around that core it checks your installed AUR packages against known-bad
+lists, scans the files a suspicious entry would run, and reports a few Arch-specific
+security settings. The always-on core daemon is designed to idle under 25 MB of RAM.
+
+Phylax works alongside existing tools rather than replacing them: use
+[ClamUI](https://flathub.org/apps/io.github.linx_systems.ClamUI) for everyday virus
+scanning, and an AUR scanner such as aur-scanner or pkgwatch for checking packages before
+they build.
 
 > **Status:** pre-alpha. The repository currently holds the project skeleton only.
 > Nothing here is ready to install.
@@ -14,10 +20,10 @@ your system's security posture. The always-on core daemon is designed to idle un
 
 | Module | What it gives you |
 | --- | --- |
-| Persistence monitor | An alert within about a second when something adds itself to run at boot or login (systemd units, autostart entries, shell rc files, `authorized_keys`, `ld.so.preload`), with one-click Allow or Revert |
-| Supply-chain gate | `phylax pkgcheck` / `phylax aur`: static checks of a PKGBUILD and its install scripts before anything builds |
-| Scan broker | ClamAV scans (CLI, Dolphin menu, USB drives, Downloads) with four modes from *off* to *resident*, so ClamAV's memory is only used when you choose |
-| Posture checks | A traffic-light report: firewall, updates, Secure Boot, disk encryption, snapshots, open ports, SSH keys, Flatpak permissions |
+| **Persistence monitor** (core) | An alert within about a second when something adds itself to run at boot or login (systemd units, autostart entries, shell rc files, `authorized_keys`, `ld.so.preload`), showing which package created it, with one-click Allow or Revert |
+| Package trust | `phylax packages`: checks installed AUR packages against community lists of known-malicious packages, and shows verdicts from your AUR scanner |
+| Targeted scans | ClamAV and YARA-X on the files a suspicious entry points at, with quarantine; ClamAV is never kept running |
+| Posture checks | A traffic-light report: updates, blocklisted packages, AUR scanner present, Secure Boot, disk encryption, snapshots, open ports, SSH keys, Flatpak permissions |
 | Behaviour sensor (optional) | eBPF-based behaviour rules using Kunai's event stream |
 
 ## Design principles

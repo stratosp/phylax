@@ -40,7 +40,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "phylax-pkgcheck"
+name = "phylax-pkgtrust"
 version = "0.0.1"
 dependencies = [
  "phylax-core",
