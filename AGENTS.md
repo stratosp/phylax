@@ -87,6 +87,11 @@ One agent should own one crate per task. Changes that cross crates go through
 
 ## Workflow
 
+- Work comes from GitHub issues. Take one labelled **`agent-ready`** in the current
+  milestone (see the tracking issue, e.g. #21 for M0), comment that you've started, and
+  follow its *Scope* and *Acceptance criteria*. Don't start issues labelled `blocked`.
+- When your PR merges, relabel the issues it unblocks from `blocked` to `agent-ready`.
+- Never merge your own PR; the owner reviews and merges.
 - Branch per task: `m<milestone>/<short-name>`, for example `m0/posture-firewall`.
 - Small PRs: one check, one module or one feature. Describe what changed, how it was
   tested, and any deviation from the architecture.
@@ -97,10 +102,8 @@ One agent should own one crate per task. Changes that cross crates go through
 ## Current status
 
 - M0 in progress. Done: workspace skeleton, CI, Secure Boot posture check, `phylax posture`.
-- Next M0 tasks: D-Bus interface in `phylax-dbus`; config model in `phylax-core`; store
-  schema; remaining posture checks (system updated, BPF-LSM active, disk encryption, snapshots,
-  network listeners, SSH key passphrases, Flatpak permissions, companion tools present);
-  `phylaxd` exporting `GetStatus` and `GetPosture`.
+- Remaining M0 work is broken into issues #4–#20; order and dependencies are in tracking
+  issue #21.
 - Then M1, the headline feature: the persistence monitor with BPF-LSM blocking (see
   `docs/ARCHITECTURE.md` §1a and §4A, ADR 0003).
 - Product decisions (audience, trust, approvals, first run, accounts, GUI, online
