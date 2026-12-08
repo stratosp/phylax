@@ -9,7 +9,14 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+serde = { version = "1.0", features = ["derive"] }
+zbus = { version = "5.13", default-features = false, features = ["tokio"] }
 
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
+phylax-core.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "time"] }
