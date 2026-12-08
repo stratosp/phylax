@@ -125,7 +125,7 @@ Recorded in ADR 0003 (blocking) and ADR 0004 (everything else).
                   │ starts, stops and reads
  Existing tools   ▼
  ClamAV (clamscan, or clamd if running) · AUR blocklists (fetched by the CLI)
- Kunai (optional) · checkupdates · AUR scanner + alpm hooks · ClamUI, OpenSnitch
+ Kunai (optional) · AUR scanner + alpm hooks · ClamUI, OpenSnitch
 ```
 
 ## 3. Integrate or absorb
@@ -144,7 +144,7 @@ Recorded in ADR 0003 (blocking) and ADR 0004 (everything else).
 | Secure Boot | `mokutil`/`bootctl` | read efivar | Absorb (done) |
 | Disk encryption | `lsblk`/`cryptsetup` | read `/sys/block/dm-*/dm/uuid` | Absorb |
 | Flatpak permissions | `flatpak info` | parse keyfiles | Absorb |
-| Pending updates | `checkupdates` | libalpm | Integrate |
+| Pending updates | `checkupdates`, from the CLI only (it downloads databases, so never in the root daemon) | libalpm | Integrate (later) |
 | Behaviour telemetry | Kunai JSON events | own aya eBPF probes | Integrate first |
 | App firewall | OpenSnitch status | — | Integrate |
 | Notifications | `notify-send` | freedesktop D-Bus via zbus | Absorb |
@@ -243,7 +243,7 @@ Only Arch-specific checks that ClamUI's audit dashboard does not cover.
 | Check | Source | Red/amber when |
 | --- | --- | --- |
 | Blocklisted AUR packages | `pacman -Qm` vs community lists | listed package installed: red |
-| System updated | `pacman.log`; `checkupdates` | > 7 days amber; > 30 red |
+| System updated | `pacman.log` (last full upgrade) | > 7 days amber; > 30 red |
 | AUR scanner hook | aur-scanner or pkgwatch installed | none: amber |
 | Secure Boot | EFI variable | off: amber |
 | Disk encryption | `/sys/block/dm-*` | root not LUKS: amber |
