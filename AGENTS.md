@@ -80,7 +80,7 @@ One agent should own one crate per task. Changes that cross crates go through
    only where `docs/ARCHITECTURE.md` says "Absorb", or where you can show it removes a
    resident process or repeated fork/exec.
 7. **Testable filesystem access.** Code that reads system paths takes its roots as a
-   parameter (see `phylax_posture::Roots`) so tests point it at fixture directories.
+   parameter (see `phylax_core::roots::Roots`) so tests point it at fixture directories.
    Tests never read or write the host's real `/etc`, `/sys`, `/var` or home directory.
 8. **Tests first.** Add fixtures and failing tests before the implementation.
 9. **Document public items.** `missing_docs` is on; every public item gets a doc comment.

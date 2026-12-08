@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use phylax_core::Status;
-use phylax_posture::Roots;
+use phylax_core::roots::Roots;
 
 const USAGE: &str = "\
 Usage: phylax <command>
