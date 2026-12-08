@@ -1,0 +1,5 @@
+[general]
+online_checks = true
+
+[posture]
+updates_amber_days = "seven"

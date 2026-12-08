@@ -1,0 +1,7 @@
+# Only some keys set; the rest keep their defaults.
+
+[general]
+online_checks = false
+
+[posture]
+updates_red_days = 60

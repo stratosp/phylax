@@ -1,0 +1,42 @@
+# Phylax configuration. Install as /etc/phylax/phylax.toml.
+#
+# Every setting below is commented out and shows its default. Uncomment a line to change
+# it. Without this file Phylax uses the defaults. Unknown keys are an error, so a typo
+# is reported instead of being ignored.
+
+[general]
+# One switch for every online feature: blocklist updates, the detection feed and hash
+# lookups. Only the CLI and GUI go online, as your user; the daemon never does. Files are
+# never uploaded.
+#online_checks = true
+
+[posture]
+# Days since the last full system upgrade before the updates check turns amber, then red.
+#updates_amber_days = 7
+#updates_red_days = 30
+
+# Days since the last filesystem snapshot before the snapshot check turns amber.
+#snapshot_amber_days = 7
+
+# Listening sockets the listener check accepts without comment: a port and the process
+# that owns it. Example:
+#   listener_allow = [{ port = 22, process = "sshd" }]
+#listener_allow = []
+
+[watch]
+# Path globs that adjust the persistence monitor (used from M1).
+# Extra paths where untrusted writes are blocked.
+#extra_blocked = []
+# Extra paths where changes raise an alert and can be reverted.
+#extra_alert = []
+# Paths that are never watched or reported.
+#exclude = []
+
+[modules]
+# Switch feature modules on or off.
+#posture = true
+#persistence = true
+#package_trust = true
+#targeted_scans = true
+# Behaviour rules are off by default.
+#behaviour = false
