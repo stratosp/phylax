@@ -1,0 +1,25 @@
+# Every key set to a non-default value.
+
+[general]
+online_checks = false
+
+[posture]
+updates_amber_days = 3
+updates_red_days = 14
+snapshot_amber_days = 2
+listener_allow = [
+    { port = 22, process = "sshd" },
+    { port = 631, process = "cupsd" },
+]
+
+[watch]
+extra_blocked = ["/etc/profile.d/*.sh"]
+extra_alert = ["/home/*/.config/foo/*.conf"]
+exclude = ["/home/*/.local/share/applications/wine-*"]
+
+[modules]
+posture = false
+persistence = false
+package_trust = false
+targeted_scans = false
+behaviour = true

@@ -1,6 +1,8 @@
 //! Core types shared across Phylax: severities, posture status and (from M0) the
 //! configuration model, event model and rules engine.
 
+pub mod config;
+
 use std::fmt;
 
 /// Phylax version, taken from the workspace manifest.
