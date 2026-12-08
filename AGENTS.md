@@ -23,7 +23,7 @@ instead of improvising.
 cargo build --workspace
 cargo fmt --all                                    # format
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+dbus-run-session -- cargo test --workspace         # the D-Bus tests need a session bus
 cargo deny check                                   # licences, advisories, sources
 ./target/debug/phylax posture                      # try the CLI
 ```
