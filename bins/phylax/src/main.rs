@@ -6,7 +6,9 @@
 use std::process::ExitCode;
 
 use phylax_core::Status;
+use phylax_core::config::{self, Config};
 use phylax_core::roots::Roots;
+use phylax_posture::Context;
 
 const USAGE: &str = "\
 Usage: phylax <command>
@@ -37,11 +39,16 @@ fn main() -> ExitCode {
 
 /// Prints every posture check; exits 1 if any check is red.
 fn posture() -> ExitCode {
-    let results = phylax_posture::run_all(&Roots::default());
+    let config = Config::load(config::DEFAULT_PATH).unwrap_or_else(|e| {
+        eprintln!("phylax: {e}; using the default configuration");
+        Config::default()
+    });
+    let results = phylax_posture::run_all(&Context::new(Roots::default(), config));
     let mut any_red = false;
     for r in &results {
         any_red |= r.status == Status::Red;
         println!("[{:<7}] {}: {}", r.status, r.title, r.detail);
+        println!("          {}", r.summary);
         if let Some(fix) = &r.fix {
             println!("          fix: {fix}");
         }
