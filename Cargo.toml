@@ -26,7 +26,7 @@ phylax-core = { path = "crates/phylax-core" }
 phylax-store = { path = "crates/phylax-store" }
 phylax-sensors = { path = "crates/phylax-sensors" }
 phylax-posture = { path = "crates/phylax-posture" }
-phylax-pkgcheck = { path = "crates/phylax-pkgcheck" }
+phylax-pkgtrust = { path = "crates/phylax-pkgtrust" }
 phylax-scan = { path = "crates/phylax-scan" }
 
 [profile.release]

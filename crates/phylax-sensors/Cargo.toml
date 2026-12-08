@@ -1,6 +1,6 @@
 [package]
 name = "phylax-sensors"
-description = "Phylax sensors: inotify watcher, pacman transaction window, UDisks2, SUID sweep"
+description = "Phylax sensors: inotify watcher, pacman transaction window, SUID sweep"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

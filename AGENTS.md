@@ -5,10 +5,15 @@ Read this file fully before changing anything.
 
 ## What this project is
 
-Phylax is a lightweight desktop security tool for Arch Linux and CachyOS, written in Rust.
-It watches persistence locations, checks AUR packages before they build, brokers ClamAV
-scans and reports system posture. **`docs/ARCHITECTURE.md` is the source of truth for the
-design.** If a task conflicts with it, stop and raise the conflict in the PR description
+Phylax is a lightweight persistence monitor for Arch Linux and CachyOS desktops, written
+in Rust. Its core watches persistence locations and offers one-click revert; around that
+it checks installed AUR packages against blocklists, scans the files its events point at
+and reports Arch-specific posture. It deliberately does **not** duplicate ClamUI
+(interactive scanning, security audit) or AUR scanners such as aur-scanner and pkgwatch
+(pre-build checks): it integrates them (ADR 0002).
+
+**`docs/ARCHITECTURE.md` is the source of truth for the design.** If a task conflicts
+with it, stop and raise the conflict in the PR description
 instead of improvising.
 
 ## Commands
@@ -33,16 +38,16 @@ commit. CI runs the same commands.
 | `crates/phylax-core` | Config, event model, severities, rules engine | M0 |
 | `crates/phylax-store` | SQLite schema, migrations, baseline, events | M0–M1 |
 | `crates/phylax-posture` | One module per posture check | M0 |
-| `crates/phylax-sensors` | inotify watcher, pacman transaction window, UDisks2, SUID sweep | M1 |
-| `crates/phylax-pkgcheck` | PKGBUILD / install-script analyser | M2 |
-| `crates/phylax-scan` | clamd/clamscan client, YARA-X, quarantine | M3 |
+| `crates/phylax-sensors` | inotify watcher, pacman transaction window, SUID sweep | M1 |
+| `crates/phylax-pkgtrust` | AUR scanner integration, blocklist checks, package provenance | M1–M2 |
+| `crates/phylax-scan` | Targeted scans: clamd/clamscan client, YARA-X, quarantine | M3 |
 | `bins/phylaxd` | Always-on, read-only daemon | M0–M1 |
 | `bins/phylax-actiond` | Privileged helper for allow/revert/quarantine (polkit-gated) | M1 |
 | `bins/phylax-notify` | Session notifications and tray | M1 |
 | `bins/phylax` | CLI | all |
 | `bins/phylax-gui` | Slint dashboard | M4 |
-| `rules/` | YAML rules: `persistence/`, `pkgcheck/`, `behaviour/` | M1+ |
-| `dist/` | systemd units, polkit policy, alpm hooks, D-Bus service files, Dolphin menu, PKGBUILD | M0+ |
+| `rules/` | YAML rules: `persistence/`, `behaviour/` | M1+ |
+| `dist/` | systemd units, polkit policy, alpm hooks, D-Bus service files, PKGBUILD | M0+ |
 | `tests/fixtures/` | Malicious and benign samples used by tests | all |
 | `docs/adr/` | Architecture decision records | all |
 
@@ -55,8 +60,8 @@ One agent should own one crate per task. Changes that cross crates go through
    `phylax-notify` under 10 MB. No polling loops: use inotify, D-Bus signals and
    systemd timers. Heavy tools (clamd, lynis, rkhunter) are never kept resident by default.
 2. **No network in root processes.** `phylaxd` and `phylax-actiond` never open network
-   sockets (the unit sets `PrivateNetwork=yes`). Network lookups (VirusTotal, AUR RPC,
-   OSV) live in the CLI/GUI, run as the user, and are opt-in.
+   sockets (the unit sets `PrivateNetwork=yes`). Network lookups (VirusTotal, AUR
+   blocklists, OSV) live in the CLI/GUI, run as the user, and are opt-in.
 3. **Read-only daemon.** `phylaxd` never writes outside `/var/lib/phylax`. Every change to
    the system goes through `phylax-actiond` after a polkit check.
 4. **No `unsafe`.** `unsafe_code` is forbidden workspace-wide. If FFI is unavoidable,
@@ -64,7 +69,9 @@ One agent should own one crate per task. Changes that cross crates go through
 5. **Licences.** Phylax is GPL-3.0-or-later. Never link GPL-2.0-only code (for example
    libclamav): talk to `clamd` over its socket. New dependencies must pass `cargo deny`
    and be justified in the PR description (what it does, its size, why not std).
-6. **Integrate before absorbing.** Prefer the existing tool's native interface. Reimplement
+6. **Integrate before absorbing.** Never rebuild what ClamUI or an AUR scanner already
+   does (interactive scanning, security audit, PKGBUILD analysis); integrate it instead.
+   Prefer the existing tool's native interface. Reimplement
    only where `docs/ARCHITECTURE.md` says "Absorb", or where you can show it removes a
    resident process or repeated fork/exec.
 7. **Testable filesystem access.** Code that reads system paths takes its roots as a
@@ -86,6 +93,8 @@ One agent should own one crate per task. Changes that cross crates go through
 
 - M0 in progress. Done: workspace skeleton, CI, Secure Boot posture check, `phylax posture`.
 - Next M0 tasks: D-Bus interface in `phylax-dbus`; config model in `phylax-core`; store
-  schema; remaining posture checks (firewall, updates, ClamAV signature age, disk
-  encryption, snapshots, network listeners, SSH keys, Flatpak permissions, OpenSnitch);
-  `phylaxd` exporting `GetStatus` and `GetPosture`; draft systemd unit in `dist/`.
+  schema; remaining posture checks (system updated, disk encryption, snapshots, network
+  listeners, SSH key passphrases, Flatpak permissions, companion tools present);
+  `phylaxd` exporting `GetStatus` and `GetPosture`.
+- Then M1, the headline feature: the persistence monitor (see `docs/ARCHITECTURE.md` §4A).
+- Blocklist and AUR scanner posture checks arrive with M2, once their formats are verified.
