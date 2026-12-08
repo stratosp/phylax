@@ -1,0 +1,15 @@
+[package]
+name = "phylax-gui"
+description = "Phylax desktop dashboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+phylax-core.workspace = true
+
+[lints]
+workspace = true

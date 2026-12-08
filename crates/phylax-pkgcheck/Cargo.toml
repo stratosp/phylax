@@ -1,0 +1,15 @@
+[package]
+name = "phylax-pkgcheck"
+description = "Phylax PKGBUILD and install-script analyser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+phylax-core.workspace = true
+
+[lints]
+workspace = true
