@@ -1,0 +1,45 @@
+# DRAFT — not installed yet. Hardening as described in docs/ARCHITECTURE.md section 5.
+[Unit]
+Description=Phylax security daemon (read-only watcher)
+Documentation=https://github.com/stratosp/phylax
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=io.github.stratosp.Phylax1
+ExecStart=/usr/bin/phylaxd
+Restart=on-failure
+
+# Resource budget as a hard limit
+MemoryHigh=48M
+MemoryMax=64M
+
+# Read-only system, writable state only
+StateDirectory=phylax
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/phylax
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+# Read every user's watched files, nothing more
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[package]
+name = "phylax"
+description = "Phylax command-line interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+phylax-core.workspace = true
+phylax-posture.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "bins/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/stratosp/phylax"
+authors = ["Stratos"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+
+[workspace.dependencies]
+phylax-dbus = { path = "crates/phylax-dbus" }
+phylax-core = { path = "crates/phylax-core" }
+phylax-store = { path = "crates/phylax-store" }
+phylax-sensors = { path = "crates/phylax-sensors" }
+phylax-posture = { path = "crates/phylax-posture" }
+phylax-pkgcheck = { path = "crates/phylax-pkgcheck" }
+phylax-scan = { path = "crates/phylax-scan" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
