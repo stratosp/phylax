@@ -21,10 +21,10 @@ fn default_matches_documented_values() {
     assert_eq!(c.posture.updates_amber_days, 7);
     assert_eq!(c.posture.updates_red_days, 30);
     assert_eq!(c.posture.snapshot_amber_days, 7);
-    assert!(c.posture.listener_allow.is_empty());
-    assert!(c.watch.extra_blocked.is_empty());
-    assert!(c.watch.extra_alert.is_empty());
-    assert!(c.watch.exclude.is_empty());
+    assert_eq!(c.posture.listener_allow, Vec::<ListenerAllow>::new());
+    assert_eq!(c.watch.extra_blocked, Vec::<String>::new());
+    assert_eq!(c.watch.extra_alert, Vec::<String>::new());
+    assert_eq!(c.watch.exclude, Vec::<String>::new());
     assert!(c.modules.posture);
     assert!(c.modules.persistence);
     assert!(c.modules.package_trust);
