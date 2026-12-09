@@ -85,6 +85,19 @@ One agent should own one crate per task. Changes that cross crates go through
 8. **Tests first.** Add fixtures and failing tests before the implementation.
 9. **Document public items.** `missing_docs` is on; every public item gets a doc comment.
 
+## Security and compliance
+
+- Fill in the security checklist in the pull request template; reviewers check it.
+- Logs, errors, D-Bus replies and test output never contain secrets, key material or the
+  contents of user files.
+- GitHub Actions are pinned to full commit SHAs (tag in a comment); never use a moving tag.
+- Secrets never enter the repository: GitHub push protection and the gitleaks CI job
+  block them. Test-only key fixtures live under `tests/fixtures/` or
+  `crates/<crate>/tests/fixtures/` (allowlisted in `.gitleaks.toml`).
+- `docs/compliance/ism-software-development.csv` is the self-assessment against ASD's
+  ISM. If your change alters a control's status (for example adds signing, SBOMs or a
+  threat model), update its row in the same PR.
+
 ## Workflow
 
 - Work comes from GitHub issues. Take one labelled **`agent-ready`** in the current

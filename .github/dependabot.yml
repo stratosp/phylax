@@ -1,0 +1,24 @@
+version: 2
+updates:
+  # Keep the SHA-pinned GitHub Actions current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3 # don't adopt releases younger than 3 days (ISM-2230)
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Rust dependencies. Every update still has to pass cargo-deny and the full CI.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 3 # don't adopt releases younger than 3 days (ISM-2230)
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
