@@ -10,7 +10,7 @@ authors.workspace = true
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
-zbus = { version = "5.13", default-features = false, features = ["tokio"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio"] }
 
 
 [lints]
