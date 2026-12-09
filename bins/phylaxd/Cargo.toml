@@ -9,7 +9,19 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "suggestions"] }
 phylax-core.workspace = true
+phylax-dbus.workspace = true
+phylax-posture.workspace = true
+phylax-store.workspace = true
+tokio = { version = "1", features = ["rt", "time", "signal", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+zbus = { version = "5.13", default-features = false, features = ["tokio"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }
