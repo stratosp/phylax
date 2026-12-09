@@ -1,61 +1,138 @@
 //! `phylax` command-line interface.
 //!
-//! Implemented so far: `--version`, `posture`. Every other subcommand arrives with its
-//! milestone (see `docs/ARCHITECTURE.md`).
+//! Implemented so far: `status` and `posture`. Both ask the daemon first (system bus, or the
+//! session bus with `--session-bus`) and run in this process with `--local` or when no
+//! daemon answers. Every other subcommand arrives with its milestone (see
+//! `docs/ARCHITECTURE.md`).
+//!
+//! Exit codes: 0 fine, 1 any red check, 2 usage error, 3 cannot determine.
 
+mod cli;
+mod render;
+mod source;
+
+use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use phylax_core::Status;
-use phylax_core::config::{self, Config};
+use clap::{CommandFactory, Parser};
+use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 use phylax_posture::Context;
 
-const USAGE: &str = "\
-Usage: phylax <command>
-
-Commands:
-  posture      Show the security posture checks
-  --version    Show the version
-  --help       Show this help";
+use cli::{Cli, Command};
+use render::{EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE};
+use source::Bus;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--version" | "-V") => {
-            println!("phylax {}", phylax_core::VERSION);
-            ExitCode::SUCCESS
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            // Help and --version print to stdout and succeed; real errors are usage errors.
+            let _ = e.print();
+            return ExitCode::from(if e.use_stderr() { EXIT_USAGE } else { EXIT_OK });
         }
-        Some("posture") => posture(),
-        Some("--help" | "-h") | None => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
+    };
+    match cli.command {
+        None => {
+            let _ = Cli::command().print_help();
+            println!();
+            ExitCode::from(EXIT_OK)
         }
-        Some(other) => {
-            eprintln!("phylax: unknown command '{other}'\n\n{USAGE}");
-            ExitCode::from(2)
-        }
+        Some(Command::Status) => status(&cli),
+        Some(Command::Posture) => posture(&cli),
     }
 }
 
-/// Prints every posture check; exits 1 if any check is red.
-fn posture() -> ExitCode {
-    let config = Config::load(config::DEFAULT_PATH).unwrap_or_else(|e| {
+fn status(cli: &Cli) -> ExitCode {
+    let roots = roots(cli);
+    let resolved = source::resolve(bus(cli), source::daemon_status, || {
+        source::local_status(&load_config(&roots))
+    });
+    let resolved = match resolved {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    if let Some(notice) = &resolved.notice {
+        eprintln!("{notice}");
+    }
+    if cli.json {
+        println!("{}", render::status_json(&resolved.value, resolved.source));
+    } else {
+        print!(
+            "{}",
+            render::status_text(&resolved.value, resolved.source, now(), use_color(cli))
+        );
+    }
+    ExitCode::from(EXIT_OK)
+}
+
+fn posture(cli: &Cli) -> ExitCode {
+    let roots = roots(cli);
+    let resolved = source::resolve(bus(cli), source::daemon_posture, || {
+        let config = load_config(&roots);
+        source::local_posture(&Context::new(roots, config))
+    });
+    let resolved = match resolved {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    if let Some(notice) = &resolved.notice {
+        eprintln!("{notice}");
+    }
+    if cli.json {
+        println!("{}", render::posture_json(&resolved.value, resolved.source));
+    } else {
+        print!("{}", render::posture_text(&resolved.value, use_color(cli)));
+    }
+    ExitCode::from(render::posture_exit_code(&resolved.value))
+}
+
+/// Reports an error that stops the command and exits 3.
+fn fail(message: &str) -> ExitCode {
+    eprintln!("phylax: {message}");
+    ExitCode::from(EXIT_UNKNOWN)
+}
+
+/// The bus to ask, or `None` for a local run.
+fn bus(cli: &Cli) -> Option<Bus> {
+    if cli.local {
+        None
+    } else if cli.session_bus {
+        Some(Bus::Session)
+    } else {
+        Some(Bus::System)
+    }
+}
+
+fn roots(cli: &Cli) -> Roots {
+    cli.roots
+        .as_deref()
+        .map_or_else(Roots::default, Roots::under)
+}
+
+/// Loads `<etc>/phylax/phylax.toml` from the given roots; a bad file warns and gives the
+/// defaults.
+fn load_config(roots: &Roots) -> Config {
+    let path: PathBuf = roots.etc.join("phylax/phylax.toml");
+    Config::load(&path).unwrap_or_else(|e| {
         eprintln!("phylax: {e}; using the default configuration");
         Config::default()
-    });
-    let results = phylax_posture::run_all(&Context::new(Roots::default(), config));
-    let mut any_red = false;
-    for r in &results {
-        any_red |= r.status == Status::Red;
-        println!("[{:<7}] {}: {}", r.status, r.title, r.detail);
-        println!("          {}", r.summary);
-        if let Some(fix) = &r.fix {
-            println!("          fix: {fix}");
-        }
-    }
-    if any_red {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    })
+}
+
+/// Colour only for text on a terminal, and never when `NO_COLOR` is set or the terminal is
+/// `dumb`.
+fn use_color(cli: &Cli) -> bool {
+    !cli.json
+        && std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && std::env::var_os("TERM").is_none_or(|t| t != "dumb")
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
