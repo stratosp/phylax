@@ -87,8 +87,7 @@ pub struct PostureItem {
 #[zbus::proxy(
     interface = "io.github.stratosp.Phylax1.Daemon",
     default_service = "io.github.stratosp.Phylax1",
-    default_path = "/io/github/stratosp/Phylax1",
-    gen_blocking = false
+    default_path = "/io/github/stratosp/Phylax1"
 )]
 pub trait Daemon {
     /// Overall state: version, protection mode, modules and last posture run.

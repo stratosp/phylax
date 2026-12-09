@@ -114,9 +114,7 @@ async fn daemon_answers_are_used_and_a_missing_daemon_falls_back() {
     // 2. A daemon answers: its results are used, and a red item exits 1.
     let fail = Arc::new(AtomicBool::new(false));
     let _server = connection::Builder::session()
-        .unwrap()
         .name(DAEMON_BUS_NAME)
-        .unwrap()
         .serve_at(
             DAEMON_OBJECT_PATH,
             MockDaemon {
@@ -129,7 +127,6 @@ async fn daemon_answers_are_used_and_a_missing_daemon_falls_back() {
                 fail: fail.clone(),
             },
         )
-        .unwrap()
         .build()
         .await
         .expect("start the mock daemon");

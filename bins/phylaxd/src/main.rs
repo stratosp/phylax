@@ -120,10 +120,10 @@ async fn serve(engine: Arc<Engine>, session_bus: bool, period: Duration) -> Resu
     } else {
         connection::Builder::system()
     };
+    // zbus records the first error while the builder is chained and returns it from build().
     let conn = builder
-        .and_then(|b| b.name(DAEMON_BUS_NAME))
-        .and_then(|b| b.serve_at(DAEMON_OBJECT_PATH, Service::new(engine.clone())))
-        .map_err(|e| format!("cannot set up the {bus} bus connection: {e}"))?
+        .name(DAEMON_BUS_NAME)
+        .serve_at(DAEMON_OBJECT_PATH, Service::new(engine.clone()))
         .build()
         .await
         .map_err(|e| format!("cannot own {DAEMON_BUS_NAME} on the {bus} bus: {e}"))?;

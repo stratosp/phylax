@@ -17,7 +17,7 @@ phylax-store.workspace = true
 tokio = { version = "1", features = ["rt", "time", "signal", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-zbus = { version = "5.13", default-features = false, features = ["tokio"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio", "service"] }
 
 [lints]
 workspace = true
