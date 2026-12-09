@@ -1,0 +1,15 @@
+# Gitleaks configuration: the default rule set, plus an allowlist for test fixtures.
+# Test fixtures (for example the throwaway SSH keys used by the SSH-key posture check)
+# are generated for tests only and must never be real credentials. Anything outside these
+# paths that looks like a secret fails CI.
+title = "Phylax gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test-only fixtures (never real credentials)"
+paths = [
+  '''^tests/fixtures/''',
+  '''^crates/[^/]+/tests/fixtures/''',
+]
