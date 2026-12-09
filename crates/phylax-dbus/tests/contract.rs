@@ -18,11 +18,13 @@ use phylax_dbus::{
     DAEMON_BUS_NAME, DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DaemonProxy, PROTECTION_MODES,
     PostureItem, STATUS_VALUES, StatusInfo,
 };
+use zbus::ObjectPath;
 use zbus::names::{BusName, InterfaceName};
 use zbus::object_server::SignalEmitter;
 use zbus::proxy::Defaults;
-use zbus::zvariant::serialized::Context;
-use zbus::zvariant::{ObjectPath, Type, to_bytes};
+use zbus::wire::serialized::Context;
+use zbus::wire::{LE, to_bytes};
+use zbus::zvariant::Type;
 use zbus::{connection, interface};
 
 fn status_info() -> StatusInfo {
@@ -60,7 +62,7 @@ fn round_trip<T>(value: &T) -> T
 where
     T: serde::Serialize + serde::de::DeserializeOwned + Type,
 {
-    let ctx = Context::new_dbus(zbus::zvariant::LE, 0);
+    let ctx = Context::new(LE, 0);
     let bytes = to_bytes(ctx, value).expect("serialise");
     let (back, _len): (T, usize) = bytes.deserialize().expect("deserialise");
     back
@@ -173,9 +175,7 @@ async fn proxy_calls_every_method_and_receives_the_signal() {
 
     let refreshes = Arc::new(AtomicU32::new(0));
     let _server = connection::Builder::session()
-        .unwrap()
         .name(DAEMON_BUS_NAME)
-        .unwrap()
         .serve_at(
             DAEMON_OBJECT_PATH,
             MockDaemon {
@@ -184,7 +184,6 @@ async fn proxy_calls_every_method_and_receives_the_signal() {
                 refreshes: refreshes.clone(),
             },
         )
-        .unwrap()
         .build()
         .await
         .expect("start the in-process server");
