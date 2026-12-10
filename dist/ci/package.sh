@@ -20,7 +20,7 @@ cd "$build"
 runuser -u builder -- makepkg --noconfirm --nocheck --cleanbuild
 
 echo "--- namcap"
-pkg=$(ls ./*.pkg.tar.zst)
+pkg=$(ls ./phylax-git-[0-9]*.pkg.tar.zst)
 namcap PKGBUILD | tee /tmp/namcap-pkgbuild
 namcap "$pkg" | tee /tmp/namcap-package
 if grep -h ' E: ' /tmp/namcap-pkgbuild /tmp/namcap-package; then

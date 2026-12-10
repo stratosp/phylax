@@ -16,7 +16,7 @@ backup=('etc/phylax/phylax.toml')
 source=("${pkgname%-git}::git+https://github.com/stratosp/phylax.git")
 b2sums=('SKIP')
 # makepkg's LTO flags make the bundled SQLite objects unreadable to Rust's linker.
-options=('!lto')
+options=('!lto' '!debug')
 
 pkgver() {
     cd "${pkgname%-git}"
