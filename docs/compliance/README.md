@@ -29,10 +29,10 @@ record of truth**; update the sheet from it, not the other way round.
 | Accepted risk | Deliberately not implemented for a one-person project, with the reason |
 | Not applicable | Covers something Phylax does not do (web, mobile or AI features, network APIs) |
 
-## Summary (assessed 9 December 2026)
+## Summary (assessed 9 December 2026, updated 10 December 2026)
 
-135 controls: 45 met, 19 partly met, 15 planned, 4 gaps, 4 accepted risks, 48 not
-applicable. Of the 87 applicable controls, 52% are met.
+135 controls: 48 met, 16 partly met, 15 planned, 4 gaps, 4 accepted risks, 48 not
+applicable. Of the 87 applicable controls, 55% are met.
 
 The four gaps:
 
@@ -43,10 +43,8 @@ The four gaps:
 | ISM-2053 | No uninstall and data-removal guidance | M5 |
 | ISM-2218 | CI runners have unrestricted outbound network access | M1 |
 
-Owner actions that move controls to "Met" without code: enable GitHub private
-vulnerability reporting (ISM-1616), require approval for outside collaborators' workflow
-runs (ISM-2212), add "secret scanning" to the required status checks (ISM-2214), and
-confirm two-factor authentication on the owner account (ISM-1422).
+Owner action still open: add "secret scanning" to the required status checks in the
+Main Ruleset (ISM-2214, which also needs an ordered release pipeline at M5).
 
 ## Keeping it current
 
