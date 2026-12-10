@@ -210,7 +210,7 @@ mod tests {
         let dir = TempDir::new();
         let e = engine(&dir, Config::default());
         let items = e.run_posture(at(1_000)).unwrap();
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), phylax_posture::registry().len());
         assert_eq!(items[0].id, "secure-boot");
         assert_eq!(items[0].title, "Secure Boot");
         assert_eq!(items[0].status, "green");
@@ -229,7 +229,7 @@ mod tests {
         let dir = TempDir::new();
         let e = engine(&dir, Config::default());
         let first = e.posture(at(500)).unwrap();
-        assert_eq!(first.len(), 1);
+        assert_eq!(first.len(), phylax_posture::registry().len());
         assert_eq!(e.status().unwrap().last_posture_run, 500);
         let _ = e.posture(at(900)).unwrap();
         assert_eq!(e.status().unwrap().last_posture_run, 500, "no second run");

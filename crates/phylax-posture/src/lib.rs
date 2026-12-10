@@ -7,7 +7,7 @@
 //! can point it at fixture directories and a fixed clock. `CHECKS.md` explains how to add
 //! one.
 //!
-//! Milestone: M0. Implemented so far: Secure Boot.
+//! Milestone: M0. Implemented so far: Secure Boot, system updates.
 
 use std::fmt::Display;
 use std::time::SystemTime;
@@ -17,6 +17,7 @@ use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 
 pub mod secure_boot;
+pub mod updates;
 
 /// Everything a check may read: where the system lives, how the user configured Phylax and
 /// what time it is. Injected so tests control all three.
@@ -124,7 +125,10 @@ impl CheckResult {
 /// Every check, in the fixed order they are displayed. Add new checks here.
 #[must_use]
 pub fn registry() -> Vec<Box<dyn Check>> {
-    vec![Box::new(secure_boot::SecureBoot)]
+    vec![
+        Box::new(secure_boot::SecureBoot),
+        Box::new(updates::Updates),
+    ]
 }
 
 /// Runs the given checks in order.
