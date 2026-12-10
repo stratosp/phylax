@@ -8,3 +8,5 @@ Every fixture has `var/log/pacman.log` with a full upgrade dated 2999, so the sy
 Every fixture has `sys/kernel/security/lsm` listing `bpf`, so the BPF-LSM check is green.
 
 Every fixture has a root filesystem on a LUKS volume (`proc/self/mountinfo` and `sys/dev/block/253:0/dm/uuid`), so the disk-encryption check is green.
+
+Every fixture has a Snapper snapshot (`.snapshots/1/info.xml`) dated 2999, so the snapshots check stays green as the fixtures age.
