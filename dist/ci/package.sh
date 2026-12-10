@@ -7,7 +7,7 @@
 # It is the check for `makepkg` + `namcap` + "install and ask the daemon" in issue #19.
 set -euo pipefail
 
-pacman -Syu --noconfirm --needed base-devel git namcap dbus >/dev/null
+pacman -Syu --noconfirm --needed base-devel git namcap dbus cargo >/dev/null
 git config --system --add safe.directory '*'
 
 useradd -m builder
@@ -17,7 +17,7 @@ mkdir "$build"
 sed 's|git+https://github.com/stratosp/phylax.git|git+file:///src|' /src/dist/PKGBUILD >"$build/PKGBUILD"
 chown -R builder: "$build"
 cd "$build"
-runuser -u builder -- makepkg --syncdeps --noconfirm --nocheck --cleanbuild
+runuser -u builder -- makepkg --noconfirm --nocheck --cleanbuild
 
 echo "--- namcap"
 pkg=$(ls ./*.pkg.tar.zst)
