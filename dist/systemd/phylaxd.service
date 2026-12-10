@@ -1,8 +1,10 @@
-# DRAFT — not installed yet. Hardening as described in docs/ARCHITECTURE.md section 5.
+# Phylax core daemon. Hardening follows docs/ARCHITECTURE.md section 5; the BPF
+# capabilities arrive with M1.
 [Unit]
 Description=Phylax security daemon (read-only watcher)
 Documentation=https://github.com/stratosp/phylax
 After=dbus.service
+Requires=dbus.socket
 
 [Service]
 Type=dbus
@@ -16,15 +18,19 @@ MemoryMax=64M
 
 # Read-only system, writable state only
 StateDirectory=phylax
+StateDirectoryMode=0750
+UMask=0077
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/var/lib/phylax
 PrivateTmp=yes
+PrivateDevices=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes
 
 # Read every user's watched files, nothing more
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
 
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -34,12 +40,17 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
+RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+RemoveIPC=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# SQLite calls fchown() on the files it creates when it runs as root; @privileged would
+# otherwise kill the daemon on its first write. Later entries override earlier ones.
+SystemCallFilter=fchown
 
 [Install]
 WantedBy=multi-user.target

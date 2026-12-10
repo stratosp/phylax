@@ -70,3 +70,40 @@ jobs:
           rm gitleaks.tgz
       - name: Scan for secrets and keys
         run: ./gitleaks git --redact --verbose --exit-code 1 --config .gitleaks.toml .
+
+  dist:
+    name: dist files (D-Bus policy, systemd unit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install dbus, strace and xmllint
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus strace libxml2-utils
+      - run: cargo build -p phylaxd
+      - run: xmllint --noout dist/dbus/*.conf
+      - name: System-bus policy, against a private bus and the real daemon
+        run: sudo env "PATH=$PATH" dist/tests/dbus-policy.sh
+      - name: systemd unit
+        run: dist/tests/unit.sh
+      - name: Exposure score
+        run: systemd-analyze security --offline=true --no-pager dist/systemd/phylaxd.service | tail -n 1
+
+  package:
+    name: PKGBUILD (makepkg, namcap) in Arch Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # makepkg builds from this repository's git history
+          persist-credentials: false
+      # Arch is a rolling distribution, so the image is deliberately not pinned to a digest:
+      # the package must build against current Arch.
+      - name: Build, lint, install and query the daemon
+        run: docker run --rm -v "$PWD:/src:ro" archlinux:latest bash /src/dist/ci/package.sh
