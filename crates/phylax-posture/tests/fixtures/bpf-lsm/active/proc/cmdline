@@ -1,0 +1,1 @@
+initrd=\initramfs-linux.img root=UUID=0000 rw quiet

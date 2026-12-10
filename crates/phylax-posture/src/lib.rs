@@ -7,7 +7,7 @@
 //! can point it at fixture directories and a fixed clock. `CHECKS.md` explains how to add
 //! one.
 //!
-//! Milestone: M0. Implemented so far: Secure Boot, system updates.
+//! Milestone: M0. Implemented so far: Secure Boot, BPF-LSM, system updates.
 
 use std::fmt::Display;
 use std::time::SystemTime;
@@ -16,6 +16,7 @@ use phylax_core::Status;
 use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 
+pub mod bpf_lsm;
 pub mod secure_boot;
 pub mod updates;
 
@@ -127,6 +128,7 @@ impl CheckResult {
 pub fn registry() -> Vec<Box<dyn Check>> {
     vec![
         Box::new(secure_boot::SecureBoot),
+        Box::new(bpf_lsm::BpfLsm),
         Box::new(updates::Updates),
     ]
 }
