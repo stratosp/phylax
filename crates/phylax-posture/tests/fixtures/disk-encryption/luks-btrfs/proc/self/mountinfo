@@ -1,0 +1,2 @@
+21 1 0:5 / /dev rw - devtmpfs dev rw
+22 1 0:27 /@ / rw,noatime - btrfs /dev/mapper/cryptroot rw,ssd,subvol=/@
