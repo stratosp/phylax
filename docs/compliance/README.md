@@ -43,8 +43,8 @@ The four gaps:
 | ISM-2053 | No uninstall and data-removal guidance | M5 |
 | ISM-2218 | CI runners have unrestricted outbound network access | M1 |
 
-Owner action still open: add "secret scanning" to the required status checks in the
-Main Ruleset (ISM-2214, which also needs an ordered release pipeline at M5).
+All owner actions from the first assessment are done. ISM-2214 stays partly met until
+the M5 release pipeline enforces build, sign and publish order.
 
 ## Keeping it current
 
