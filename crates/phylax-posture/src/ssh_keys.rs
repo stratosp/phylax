@@ -10,7 +10,8 @@ use std::path::Path;
 
 use phylax_core::Status;
 
-use crate::text::printable;
+use crate::text::{printable, shell_quote};
+use crate::users::{Home, homes};
 use crate::{Check, CheckResult, Context};
 
 const ID: &str = "ssh-keys";
@@ -55,23 +56,12 @@ enum Kind {
 }
 
 fn evaluate(ctx: &Context) -> Result<CheckResult, io::Error> {
-    let passwd = fs::read_to_string(ctx.roots.etc.join("passwd"))?;
-
-    // (path as the user knows it, path to read) for each home, root's first.
-    let mut homes = vec![("/root".to_string(), ctx.roots.root_home.clone())];
-    for user_home in user_homes(&passwd) {
-        let Some(rest) = user_home.strip_prefix("/home/") else {
-            continue;
-        };
-        if rest.is_empty() || rest.split('/').any(|part| part == ".." || part == ".") {
-            continue;
-        }
-        homes.push((user_home.clone(), ctx.roots.home.join(rest)));
-    }
-    homes.dedup_by(|a, b| a.0 == b.0);
+    let (root, users) = homes(ctx)?;
+    let mut homes_to_check = vec![root];
+    homes_to_check.extend(users);
 
     let (mut protected, mut unprotected, mut unreadable) = (0_usize, Vec::new(), Vec::new());
-    for (shown, real) in &homes {
+    for Home { shown, real } in &homes_to_check {
         let ssh = real.join(".ssh");
         let mut names: Vec<_> = match fs::read_dir(&ssh) {
             Ok(entries) => entries.flatten().collect(),
@@ -159,18 +149,6 @@ fn evaluate(ctx: &Context) -> Result<CheckResult, io::Error> {
     )
 }
 
-/// Home directories of ordinary users: uid 1000 and up, from `passwd` lines.
-fn user_homes(passwd: &str) -> Vec<String> {
-    passwd
-        .lines()
-        .filter_map(|line| {
-            let f: Vec<&str> = line.split(':').collect();
-            let uid: u32 = f.get(2)?.parse().ok()?;
-            (f.len() >= 6 && uid >= 1000).then(|| f[5].trim_end_matches('/').to_string())
-        })
-        .collect()
-}
-
 /// The start of a file, or `None` if it cannot be read. Lossy UTF-8 is fine: only ASCII
 /// headers matter.
 fn read_head(path: &Path) -> Option<String> {
@@ -254,18 +232,6 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
     }
     // One leftover character cannot be a whole byte.
     (bits < 6).then_some(out)
-}
-
-/// `path` as one shell word, quoted only if it needs it.
-fn shell_quote(path: &str) -> String {
-    if path
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-    {
-        path.to_string()
-    } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    }
 }
 
 #[cfg(test)]
