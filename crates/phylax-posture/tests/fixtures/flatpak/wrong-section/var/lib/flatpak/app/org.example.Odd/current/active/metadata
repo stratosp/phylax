@@ -1,0 +1,11 @@
+[Application]
+name=org.example.App
+runtime=org.freedesktop.Platform/x86_64/24.08
+command=app
+
+[Context]
+shared=network;ipc;
+sockets=x11;wayland;
+
+[Session Bus Policy]
+filesystems=home;
