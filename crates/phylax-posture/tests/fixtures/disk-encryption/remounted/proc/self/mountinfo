@@ -1,0 +1,3 @@
+21 1 0:5 / /dev rw - devtmpfs dev rw
+22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+22 1 253:0 / / rw,relatime shared:1 - ext4 /dev/mapper/cryptroot rw
