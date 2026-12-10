@@ -206,7 +206,11 @@ async fn serves_stays_small_and_shuts_down(client: &zbus::Connection) {
     );
 
     let posture = proxy.get_posture().await.unwrap();
-    assert_eq!(posture.len(), 1, "{posture:?}");
+    assert_eq!(
+        posture.len(),
+        phylax_posture::registry().len(),
+        "{posture:?}"
+    );
     assert_eq!(posture[0].id, "secure-boot");
     assert_eq!(posture[0].title, "Secure Boot");
     assert_eq!(posture[0].status, "green");
@@ -253,7 +257,7 @@ async fn serves_stays_small_and_shuts_down(client: &zbus::Connection) {
     let store = Store::open(state.0.join("state.db")).unwrap();
     let (ts, rows) = store.latest_posture().unwrap().expect("a stored run");
     assert!(ts >= started);
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), phylax_posture::registry().len());
     assert_eq!(
         (rows[0].check_id.as_str(), rows[0].status.as_str()),
         ("secure-boot", "green")
