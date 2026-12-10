@@ -37,12 +37,21 @@ if grep -i "unknown\|ignoring\|not a valid" <<<"$out"; then fail "systemd ignore
 # Every syscall the daemon makes must be allowed by the unit's filter. Allowed set:
 # @system-service minus @privileged and @resources.
 mkdir "$work/state"
-strace -f -qq -o "$work/trace" -e trace=all "$phylaxd" --session-bus --state-dir "$work/state" \
+# A private session bus, so zbus never autolaunches one (strace would wait for it forever).
+dbus-daemon --session --nofork --nopidfile \
+    --address="unix:path=$work/bus" &
+bus=$!
+trap 'kill "$bus" 2>/dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 50); do [ -S "$work/bus" ] && break; sleep 0.1; done
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$work/bus
+timeout 30 strace -f -qq -o "$work/trace" "$phylaxd" --session-bus --state-dir "$work/state" \
     --config "$work/none.toml" --interval-secs 3600 >/dev/null 2>&1 &
-pid=$!
-sleep 2
-kill -TERM "$pid" 2>/dev/null || true
-wait "$pid" 2>/dev/null || true
+for _ in $(seq 100); do
+    busctl --user --no-pager status io.github.stratosp.Phylax1 >/dev/null 2>&1 && break
+    sleep 0.1
+done
+pkill -TERM -x phylaxd || true
+wait %2 2>/dev/null || true
 # expand GROUP: prints the syscalls in a group, following the groups nested inside it.
 expand() {
     local line
