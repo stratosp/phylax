@@ -61,13 +61,14 @@ management; Windows or macOS; duplicating OpenSnitch or Lynis.
 
 ## 1a. Design decisions (8 December 2026)
 
-Recorded in ADR 0003 (blocking) and ADR 0004 (everything else).
+Recorded in ADR 0003 (blocking) and ADR 0004 (everything else), amended by ADR 0005
+(decisions from the threat model, `docs/THREAT-MODEL.md`).
 
 | # | Question | Decision |
 | --- | --- | --- |
 | 1 | Who is it for | Technical users first; every alert leads with a plain-language line |
 | 2 | Alert or block | **Block** with BPF-LSM; fall back to alert-and-revert when `bpf` is not an active LSM |
-| 3 | What passes without asking | pacman and programs from the official repos; scripts, unowned binaries and AUR programs are blocked and asked about; critical system paths blocked unless pacman writes them |
+| 3 | What passes without asking | pacman (except what AUR packages' scriptlets write, which is reviewed: ADR 0005) and programs from the official repos; scripts, unowned binaries and AUR programs are blocked and asked about; critical system paths blocked unless pacman writes them |
 | 4 | Approving | Keep blocked / Revert / Quarantine: one click. Allow: polkit password (`auth_self_keep` for home, `auth_admin_keep` for system), "Allow once" or "Always allow this app here" |
 | 5 | First run | Package files verified against pacman checksums silently; everything else on a short, pre-checked review list; "Re-verify my system" later |
 | 6 | What is watched | Core locations blocked; high-churn locations alert-and-revert; promotable in settings |
@@ -87,8 +88,16 @@ Recorded in ADR 0003 (blocking) and ADR 0004 (everything else).
   the program must retry.
 - **Trust follows the process chain:** a write is trusted only if no process between it and
   the login session is an untrusted interpreter, an unowned binary or an AUR program.
-- **pacman** transactions are allowed automatically and recorded with the owning package.
+- **pacman** transactions are allowed automatically and recorded with the owning package,
+  except side effects of a foreign (AUR) package's scriptlets, which are reverted and
+  reviewed (ADR 0005).
+- **Brokers** (systemd managers, `crontab`, dconf, Plasma autostart services) write for
+  other programs, so their writes are judged on content: trusted only if the new entry
+  points at a package-owned file (ADR 0005).
 - **Silence is safe:** unanswered prompts leave the write blocked.
+- **Fails open:** the programs are not pinned, so they detach if `phylaxd` stops;
+  `phylax-notify` alerts at once, systemd restarts the daemon and posture is red until
+  blocking is back (ADR 0005).
 - **Fallback:** without BPF-LSM, the same paths get inotify alert-and-revert and posture
   shows a red item explaining how to enable blocking.
 
@@ -324,7 +333,9 @@ GUI; tracing + tracing-journald; cargo-deny.
 
 Decided: name Phylax; GPL-3.0-or-later (ADR 0001); GitHub hosting (`stratosp/phylax`);
 refocus on persistence monitoring (ADR 0002); blocking with BPF-LSM and the `phylax-bpf`
-`unsafe` exception (ADR 0003); the remaining product decisions in section 1a (ADR 0004).
+`unsafe` exception (ADR 0003); the remaining product decisions in section 1a (ADR 0004);
+AUR scriptlets, failure mode and brokers from the threat model (ADR 0005). Detection-feed
+signing method: decided at M3b (ADR 0005).
 
 Open: which AUR scanner to recommend (support both aur-scanner and pkgwatch through their
 output); relationship with ClamUI (companion with hand-off recommended); Kunai before own
