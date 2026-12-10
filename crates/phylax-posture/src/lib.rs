@@ -7,7 +7,7 @@
 //! can point it at fixture directories and a fixed clock. `CHECKS.md` explains how to add
 //! one.
 //!
-//! Milestone: M0. Implemented so far: Secure Boot, BPF-LSM, disk encryption, snapshots, network listeners, system updates.
+//! Milestone: M0. Implemented so far: Secure Boot, BPF-LSM, disk encryption, snapshots, network listeners, SSH keys, system updates.
 
 use std::fmt::Display;
 use std::time::SystemTime;
@@ -21,6 +21,8 @@ pub mod disk_encryption;
 pub mod listeners;
 pub mod secure_boot;
 pub mod snapshots;
+pub mod ssh_keys;
+mod text;
 mod time;
 pub mod updates;
 
@@ -136,6 +138,7 @@ pub fn registry() -> Vec<Box<dyn Check>> {
         Box::new(disk_encryption::DiskEncryption),
         Box::new(snapshots::Snapshots),
         Box::new(listeners::Listeners),
+        Box::new(ssh_keys::SshKeys),
         Box::new(updates::Updates),
     ]
 }

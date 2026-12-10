@@ -10,6 +10,7 @@ use std::path::Path;
 
 use phylax_core::Status;
 
+use crate::text::printable;
 use crate::{Check, CheckResult, Context};
 
 const ID: &str = "listeners";
@@ -277,10 +278,7 @@ fn process_names(proc: &Path, sockets: &[Socket]) -> HashMap<u64, String> {
 /// A process name that is safe to print: control characters (terminal escapes, newlines)
 /// become `?`, and an empty name becomes "unknown".
 fn clean(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect();
+    let cleaned = printable(name);
     if cleaned.is_empty() {
         UNKNOWN.to_string()
     } else {
