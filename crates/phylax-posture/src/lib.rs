@@ -7,7 +7,7 @@
 //! can point it at fixture directories and a fixed clock. `CHECKS.md` explains how to add
 //! one.
 //!
-//! Milestone: M0. Implemented so far: Secure Boot, BPF-LSM, disk encryption, snapshots, network listeners, SSH keys, Flatpak access, system updates.
+//! Milestone: M0. Implemented so far: Secure Boot, BPF-LSM, disk encryption, snapshots, network listeners, SSH keys, Flatpak access, companion tools, system updates.
 
 use std::fmt::Display;
 use std::time::SystemTime;
@@ -17,6 +17,7 @@ use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 
 pub mod bpf_lsm;
+pub mod companions;
 pub mod disk_encryption;
 pub mod flatpak;
 pub mod listeners;
@@ -142,6 +143,7 @@ pub fn registry() -> Vec<Box<dyn Check>> {
         Box::new(listeners::Listeners),
         Box::new(ssh_keys::SshKeys),
         Box::new(flatpak::Flatpak),
+        Box::new(companions::Companions),
         Box::new(updates::Updates),
     ]
 }
