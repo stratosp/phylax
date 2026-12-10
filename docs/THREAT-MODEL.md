@@ -1,0 +1,180 @@
+# Phylax threat model
+
+| | |
+| --- | --- |
+| Version | 1 (draft for owner review) |
+| Date | 10 December 2026 |
+| Covers | Architecture as of `docs/ARCHITECTURE.md` and ADRs 0001–0004, milestones M0–M5 |
+| Method | STRIDE per trust boundary, then per element; attacker capabilities stated first |
+| Next review | M0 exit (see "Keeping it current") |
+
+This document answers four questions: what Phylax protects, from whom, where the
+boundaries are, and what stops each attack. Each threat has an ID (`T01`…) that issues, PRs
+and tests can cite. The threat model is evidence for ISM-1238 and ISM-2039 in
+`docs/compliance/ism-software-development.csv`.
+
+Status in the tables uses: **In place** (code or settings exist), **Planned** (designed,
+milestone shown), **Open** (needs a design decision or more work before that milestone),
+**Accepted** (residual risk, with the reason).
+
+## 1. What Phylax protects
+
+| ID | Asset | Why it matters |
+| --- | --- | --- |
+| A1 | Startup and login locations (the watched paths in ARCHITECTURE §4A) | The core promise: untrusted code does not persist |
+| A2 | Phylax's own trust state: baseline, allow rules, transaction window, `state.db` | Whoever can change it decides what is "trusted" |
+| A3 | The user's decision: the prompt, its wording and the Allow path | A tricked approval defeats blocking |
+| A4 | The system's ability to boot and update | A bad block can stop pacman or a login |
+| A5 | Contents of user files, snapshots and quarantine | Phylax reads private files as root; they must not leak |
+| A6 | Detection data: feed bundle, blocklists, rules | Poisoned data causes misses or false-positive storms |
+| A7 | Phylax's code and releases | A compromised release is root on every user's machine |
+
+## 2. Who attacks, and what they can do
+
+| ID | Attacker | Capabilities assumed | In scope |
+| --- | --- | --- | --- |
+| X1 | Malware running as the desktop user | Runs any code as the user; uses user namespaces, D-Bus session and system bus, any program on the system | **Yes: primary adversary** |
+| X2 | Malicious AUR package | Runs as the user during `makepkg`; runs as **root** in its `.install` scriptlet inside a pacman transaction | Yes |
+| X3 | Another local account on the same machine | Its own uid; can call Phylax over the system bus | Yes |
+| X4 | Network attacker | Intercepts or alters traffic between the CLI and feed, blocklist or lookup servers | Yes |
+| X5 | Supply-chain attacker against Phylax | Compromised crate, GitHub Action, maintainer account, feed source, or text that steers an AI coding agent | Yes |
+| X6 | Attacker who already has root or kernel code execution | Can unload BPF programs, edit `state.db`, stop services | **No** (ARCHITECTURE §5 "Limits"). Phylax aims to catch the step *to* root, not to survive it |
+| X7 | Physical access, firmware, boot chain | Evil-maid, firmware implants | No. Secure Boot and LUKS posture checks only inform |
+
+Assumptions: the kernel, systemd, D-Bus, polkit, pacman and the official Arch/CachyOS
+repositories are trusted. The user is not assumed to read prompts carefully.
+
+## 3. Trust boundaries
+
+```
+ Internet ──TB5──▶ phylax CLI / GUI (user) ──TB1──▶ D-Bus system bus ──▶ phylaxd (root)
+   feed, blocklists,      │                          │  polkit                │
+   CIRCL, VirusTotal      │ hand-off of lists        ▼                        │ loads, reads
+                          └────────TB2────────▶ phylax-actiond (root) ◀───────┤ BPF maps
+                                                     │ writes, reverts,       ▼
+ pacman + alpm hooks (root) ──TB4──▶ transaction     │ quarantines     ── TB3 ── kernel:
+                                     window          ▼                  BPF-LSM hooks
+ Untrusted file contents ──TB6──▶ parsers and scanners      /var/lib/phylax, $HOME, /etc
+
+ GitHub repo, CI, Dependabot, AI agents ──TB7──▶ release artefacts ──▶ users' machines
+```
+
+| Boundary | From → to | What crosses it |
+| --- | --- | --- |
+| TB1 | User session → root services | D-Bus method calls, signal subscriptions |
+| TB2 | Any caller → `phylax-actiond` | Allow, revert, quarantine, restore, settings requests after polkit |
+| TB3 | Kernel hook ↔ `phylaxd` | Allow rules (BPF maps) down; refused-write events up |
+| TB4 | pacman → `phylaxd` | Transaction begin and end, package ownership |
+| TB5 | Internet → user processes → root | Feed bundle, blocklists, lookup results; lists handed to `/var/lib/phylax/lists` |
+| TB6 | Attacker-written files → code running as root | Unit files, `.desktop` files, shell profiles, executables being scanned |
+| TB7 | Development → release | Source, dependencies, CI workflows, signing keys, AUR packages |
+
+## 4. Threats
+
+### 4.1 Blocking and the trust decision (TB3; M1)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T01 | E, T | **Write by proxy.** X1 asks a trusted broker to write for it, so the process chain at the hook belongs to the broker. For example, `systemctl --user link /tmp/x.service` (the systemd user manager writes the symlink), `crontab` (setuid helper), dconf or Plasma services over D-Bus | Keep a list of known brokers. Writes by a broker into the blocked tier are judged on **what** is written: a symlink or entry pointing at a file outside package-owned paths is untrusted. Use the D-Bus caller where the broker exposes it. M1 tests cover `systemctl --user link`, `enable` and `crontab` from an untrusted script | **Open**: decision D3 |
+| T02 | S | **Process-chain spoofing.** `comm` or `argv[0]` faked; parent exits and PID is reused before user space reads `/proc`; program run from `memfd` or a deleted file | Decide trust in the BPF program from kernel data (`exe_file` inode and the ancestors' executables), not from names or `/proc` reads later. An executable with no path on disk, or a deleted one, is untrusted | **Open**: ARCHITECTURE §8 lists this "to verify" |
+| T03 | T | **Interpreter laundering.** Malware runs trusted `bash`, `python` or `perl` with `-c`, stdin or a script in `/tmp`, so every executable in the chain is package-owned | An interpreter is trusted only when its script argument is a package-owned file. `-c`, stdin and non-package scripts make the chain untrusted | Planned (M1) |
+| T04 | T | **Hook gaps.** Persistence written by a path the hooks miss: renaming a parent directory (`mv ~/.config ~/.config.old`, then recreate it), hard links, `truncate`, `chmod`/xattr changes, a symlink planted over a watched directory | Hook rename and unlink of **ancestors** of watched paths. Match on the resolved dentry at hook time. A bypass test suite (one fixture per technique) is an M1 exit criterion | **Open** |
+| T05 | T | **Unlisted locations.** Startup paths missing from §4A. Candidates to verify: `~/.local/share/systemd/user`, `~/.bash_profile`, `~/.bash_login`, `~/.zprofile`, `~/.zshenv`, `~/.zlogin`, `~/.xprofile`, `/etc/environment`, `/etc/ld.so.conf`, `/etc/systemd/system-generators`, `/etc/systemd/user-generators`, `/etc/mkinitcpio.conf.d`, boot loader entries, `~/.config/mimeapps.list` | Verify each against systemd, PAM, the shells and Plasma 6, and add it to a tier before M1 tests are written. ARCHITECTURE §8 already lists "full Plasma 6 autostart path list" | **Open** |
+| T06 | T | **Trust inherited by a swapped binary.** "Always allow this app here" is keyed on a path that the user can write (`~/.local/bin`, an AppImage), so X1 replaces the file and inherits the trust | Key allow rules on path **and** BLAKE3 hash **and** owner. A changed hash prompts again | Planned (M1) |
+| T07 | D | **Bad block stops updates or login** (A4) | pacman auto-allow; blocked tier scoped to listed paths; `phylax unblock-all` (admin); documented recovery from a TTY or rescue shell | Planned (M1) |
+| T08 | D, E | **What happens when `phylaxd` dies** (crash, OOM at `MemoryMax=64M`, `systemctl stop`). If the programs stay loaded, nothing can approve writes; if they unload, protection lapses | Choose deliberately and test it. Recommended: fail open (programs detach with the daemon), `phylax-notify` alerts at once, systemd restarts the daemon, posture turns red | **Open**: decision D2 |
+
+### 4.2 Package trust and the transaction window (TB4; M1–M2)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T09 | E, S | **Forged transaction window.** X1 or X3 opens the window (`phylax txn begin`) so its own writes are auto-accepted | Only a root caller whose chain is pacman running an alpm hook can open the window (check the D-Bus caller's uid and chain). Auto-accept only files that pacman's database records for packages in that transaction. Close on `end` or a timeout. Other root writes during the window are judged normally | Planned (M1): add as acceptance criteria |
+| T10 | E | **AUR scriptlets run as root inside a real transaction.** A malicious AUR package's `.install` script writes a systemd unit or `ld.so.preload`; under rule 3 of ADR 0004 this is trusted pacman activity | Provenance is recorded already. Proposal: writes during a transaction that are **not** files listed in the package (scriptlet side effects) and come from a foreign package (`pacman -Qm`) get the alert-and-revert path and a review prompt, never silent trust | **Open**: decision D1 |
+| T11 | T | AUR `build()` writes persistence as the user | The chain includes `bash` running a non-package PKGBUILD, so it is untrusted (T03) and blocked | Planned (M1) |
+
+### 4.3 D-Bus, polkit and the privileged helper (TB1, TB2; M0–M1)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T12 | S, E | **Caller identity race.** polkit checked against a PID that has been reused, so another process's privileges are used | polkit subject is the caller's **system bus name**, never a PID. D-Bus policy file restricts who may own the names | Planned (M1) |
+| T13 | E, T | **One-click actions on someone else's files.** Keep blocked, Revert and Quarantine have no password (ADR 0004), so X3 reverts or quarantines another user's files | One-click actions are allowed only when the caller's uid owns the event (home folder) or is in `wheel` (system paths). Everything else goes through polkit | Planned (M1): add as acceptance criteria |
+| T14 | T, E | **Symlink and path races in `phylax-actiond`.** Root restores or quarantines a path in a user-writable directory; X1 swaps in a symlink between check and use, so root overwrites or deletes an arbitrary file | D-Bus methods take **event IDs**, never paths. Resolve paths with `openat2` (`RESOLVE_NO_SYMLINKS`, `RESOLVE_BENEATH`) on directory handles. In home folders, act with the owner's uid (a child process with dropped privileges) | Planned (M1) |
+| T15 | I | **Snapshots leak over D-Bus.** Events hold previous versions of `~/.bashrc` or `authorized_keys`; X3 reads them with `ListEvents` | Filter events and snapshots by caller uid; system events for `wheel` only; snapshot files mode 0600 under a 0700 directory | Planned (M1) |
+| T16 | I | **Arbitrary file read through the daemon.** `phylaxd` holds `CAP_DAC_READ_SEARCH`; a method that returns file contents by path would read `/etc/shadow` for anyone | No method returns file contents by path. Snapshots exist only for watched paths and are fetched by event ID | Planned (M1) |
+| T17 | D | **Flooding.** Huge or rapid D-Bus calls, or a write storm on watched paths, exhaust the daemon (then T08 applies) | Bounded message sizes and queues; rate limits per caller; coalesce repeated events per program and path | Planned (M1) |
+| T18 | I | Logs, errors or D-Bus replies contain file contents or secrets | AGENTS.md rule; PR checklist item; gitleaks in CI with `--redact` | In place (rule), Planned (tests) |
+
+### 4.4 The prompt and the user (A3; M1, M4)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T19 | S, E | **Prompt fatigue.** Malware retries until the user clicks Allow | Allow needs polkit authentication; repeated attempts by one program coalesce into one prompt; the prompt states "not from any package" in plain words; silence keeps it blocked | Planned (M1) |
+| T20 | S | **Lying labels.** Attacker-controlled text (`Name=` in a `.desktop` file, a unit's `Description=`) is shown as if Phylax vouched for it | The headline names the program path and its package (or "no package"); attacker text is shown only as quoted, labelled detail, with control characters and bidi overrides stripped | Planned (M1, M4) |
+| T21 | S | **Fake Phylax prompts.** Same-user malware shows a look-alike notification or password dialog | Phylax never asks for a password itself, only through the system polkit agent. Documented in the user guide | Accepted: a same-user process can draw any window; this is a Linux desktop limit |
+
+### 4.5 Parsing and scanning untrusted content (TB6; M1, M3)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T22 | E, D | **Parser bugs in root code.** Unit files, `.desktop` files and shell profiles are attacker-written and parsed by `phylaxd` | Safe Rust only; size limits before parsing; fuzz each root-side parser (`cargo fuzz`) before the M1 release | Planned (M1) |
+| T23 | E | **Scanner exploits.** A crafted file exploits `clamscan` or YARA-X while running as root | Scans run in a separate sandboxed process (unprivileged dynamic user, no network, read-only, file passed as a descriptor); results only flag | Planned (M3) |
+| T24 | D | **Quarantine breaks the system.** A false positive quarantines a needed file | Never quarantine package-owned files automatically; quarantine needs a user action; restore keeps owner, mode and path | Planned (M3) |
+
+### 4.6 Online data (TB5; M2, M3, M3b)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T25 | T, S | **Poisoned or replayed feed bundle** | Signature checked against a key pinned in the client; version must increase and the bundle carries an expiry (no rollback); keep the previous bundle on any failure | Planned (M3b) |
+| T26 | T | **Altered community blocklist** (often unsigned) | HTTPS only; size and format limits; a list entry can only **flag** a package, never remove anything | Planned (M2) |
+| T27 | T, E | **List hand-off into root.** The CLI (user) gives lists to the daemon (root), so untrusted data crosses TB5 into root | Hand-off goes through `phylax-actiond` with format and size validation, written atomically, root-owned | Planned (M2) |
+| T28 | D | **Mass false positive** from a bad feed rule | Clean-corpus test in the feed pipeline; feed hits only flag; a revoked bundle is honoured | Planned (M3b) |
+| T29 | I | **Lookups reveal what is on the machine.** Hashes sent to CIRCL or VirusTotal | Behind the online-checks switch; only hashes of programs named by events, never documents; files never uploaded; described in the privacy notes | Planned (M3) |
+| T30 | S, T | **Feed signing key or abuse.ch key stolen** from CI | Keys in a protected GitHub environment, used by one workflow; a rotation procedure; choice of signing method is decision D4 | **Open**: decision D4 |
+
+### 4.7 Development and release (TB7; all milestones)
+
+| ID | STRIDE | Threat | Mitigation | Status |
+| --- | --- | --- | --- | --- |
+| T31 | T | **Malicious or compromised crate** | `Cargo.lock` committed; `cargo deny` (advisories, licences, sources) on every PR and daily; Dependabot with a 3-day cooldown; new dependencies justified in the PR | In place |
+| T32 | T | **Compromised GitHub Action** | Actions pinned to commit SHAs; `permissions: read-all` by default; `persist-credentials: false`; OpenSSF Scorecard weekly | In place |
+| T33 | T, E | **AI agent steered by injected text.** Issue comments, web pages, dependency source or file contents tell a coding agent to weaken a check or add a backdoor | Agents take only owner-labelled `agent-ready` issues; AGENTS.md treats other text as data; agents cannot merge; required checks and owner review on every PR. To add: the PR template flags security-sensitive paths (`.github/`, `deny.toml`, `.gitleaks.toml`, `dist/polkit`, `dist/systemd`, `crates/phylax-bpf`) for line-by-line review | In place, plus one action |
+| T34 | S, T | **Owner account takeover** | Two-factor authentication; ruleset with no bypass; secret scanning and push protection | In place. Signed commits: not required (Accepted until M5) |
+| T35 | S, T | **Tampered or impersonated release.** A fake `phylax-git` on the AUR, or altered release files | Signed CI releases and checksums (M5); claim `phylax`, `phylax-bin` and `phylax-git` on the AUR before announcing; publish the signing key fingerprint in README and SECURITY.md | Planned (M5) |
+
+## 5. Decisions needed from the owner
+
+| ID | Question | Recommendation |
+| --- | --- | --- |
+| D1 | Should scriptlet writes by **foreign (AUR) packages** inside a pacman transaction stay trusted? (T10) | No. Treat them as alert-and-revert with a review prompt; keep files listed in the package itself trusted. Record as an amendment to ADR 0004 rule 3 |
+| D2 | If `phylaxd` stops, fail **open** (writes allowed) or **closed** (writes blocked with nobody to approve)? (T08) | Fail open, alert immediately, restart automatically. Fail closed could stop updates and logins with no way to approve |
+| D3 | How to judge writes made by brokers such as the systemd user manager, `crontab` and dconf? (T01) | Judge by content (where the new entry points) for the M1 release; add D-Bus caller attribution later where the broker exposes it |
+| D4 | How the M3b feed is signed (T30) | Decide at M3b: Sigstore keyless signing tied to the workflow identity, or an Ed25519 key in a protected CI environment with documented rotation |
+
+## 6. Out of scope and residual risk
+
+- Root and kernel attackers (X6), physical and firmware attacks (X7).
+- Malware that never persists: it runs only for the current session. The M5 behaviour
+  sensor narrows this gap; it does not close it.
+- Persistence through applications' own plug-ins (browser extensions, editor tasks, git
+  hooks) until "Later" items in ARCHITECTURE §4B are built.
+- Fake prompts drawn by same-user malware (T21).
+- Hosts where `bpf` is not an active LSM: protection is alert-and-revert, which loses to
+  persistence that runs at once (ADR 0003).
+
+## 7. Keeping it current
+
+- **Review** at every milestone exit, when a trust boundary or external interface is added
+  or changed, after a security incident or advisory affecting Phylax, and when ASD
+  publishes a new ISM edition. Record each review in the change log below (ISM-2039).
+- **In PRs:** a change that adds an interface, a parser of untrusted input, a privileged
+  operation or a network call updates this file in the same PR, citing threat IDs.
+- **In tests:** M1 adds a bypass suite with one fixture per technique in T01–T05, T09,
+  T13 and T14. The tests cite the threat ID.
+- Threat IDs are never reused. A retired threat stays in the table, marked
+  "Retired" with the reason.
+
+## Change log
+
+| Date | Version | Change |
+| --- | --- | --- |
+| 10 December 2026 | 1 | First version, drafted before M1 blocking work |

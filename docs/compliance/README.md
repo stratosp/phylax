@@ -31,20 +31,20 @@ record of truth**; update the sheet from it, not the other way round.
 
 ## Summary (assessed 9 December 2026, updated 10 December 2026)
 
-135 controls: 48 met, 16 partly met, 15 planned, 4 gaps, 4 accepted risks, 48 not
-applicable. Of the 87 applicable controls, 55% are met.
+135 controls: 49 met, 17 partly met, 15 planned, 2 gaps, 4 accepted risks, 48 not
+applicable. Of the 87 applicable controls, 56% are met.
 
-The four gaps:
+The two gaps:
 
 | Control | Gap | Target |
 | --- | --- | --- |
-| ISM-1238 | No threat model | Before M1 work starts |
-| ISM-2039 | Threat model review cycle | Each milestone |
 | ISM-2053 | No uninstall and data-removal guidance | M5 |
 | ISM-2218 | CI runners have unrestricted outbound network access | M1 |
 
-All owner actions from the first assessment are done. ISM-2214 stays partly met until
-the M5 release pipeline enforces build, sign and publish order.
+The threat model (`docs/THREAT-MODEL.md`) closes ISM-1238; ISM-2039 becomes met after its
+first recorded review at M0 exit. All owner actions from the first assessment are done.
+ISM-2214 stays partly met until the M5 release pipeline enforces build, sign and publish
+order.
 
 ## Keeping it current
 
