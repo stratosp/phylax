@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Version | 1 (draft for owner review) |
+| Version | 2 |
 | Date | 10 December 2026 |
 | Covers | Architecture as of `docs/ARCHITECTURE.md` and ADRs 0001–0004, milestones M0–M5 |
 | Method | STRIDE per trust boundary, then per element; attacker capabilities stated first |
@@ -75,21 +75,21 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 
 | ID | STRIDE | Threat | Mitigation | Status |
 | --- | --- | --- | --- | --- |
-| T01 | E, T | **Write by proxy.** X1 asks a trusted broker to write for it, so the process chain at the hook belongs to the broker. For example, `systemctl --user link /tmp/x.service` (the systemd user manager writes the symlink), `crontab` (setuid helper), dconf or Plasma services over D-Bus | Keep a list of known brokers. Writes by a broker into the blocked tier are judged on **what** is written: a symlink or entry pointing at a file outside package-owned paths is untrusted. Use the D-Bus caller where the broker exposes it. M1 tests cover `systemctl --user link`, `enable` and `crontab` from an untrusted script | **Open**: decision D3 |
+| T01 | E, T | **Write by proxy.** X1 asks a trusted broker to write for it, so the process chain at the hook belongs to the broker. For example, `systemctl --user link /tmp/x.service` (the systemd user manager writes the symlink), `crontab` (setuid helper), dconf or Plasma services over D-Bus | Keep a list of known brokers. Writes by a broker into the blocked tier are judged on **what** is written: a symlink or entry pointing at a file outside package-owned paths is refused. D-Bus caller tracing after the M1 release. M1 tests cover `systemctl --user link`, `enable` and `crontab` from an untrusted script | Planned (M1): ADR 0005 |
 | T02 | S | **Process-chain spoofing.** `comm` or `argv[0]` faked; parent exits and PID is reused before user space reads `/proc`; program run from `memfd` or a deleted file | Decide trust in the BPF program from kernel data (`exe_file` inode and the ancestors' executables), not from names or `/proc` reads later. An executable with no path on disk, or a deleted one, is untrusted | **Open**: ARCHITECTURE §8 lists this "to verify" |
 | T03 | T | **Interpreter laundering.** Malware runs trusted `bash`, `python` or `perl` with `-c`, stdin or a script in `/tmp`, so every executable in the chain is package-owned | An interpreter is trusted only when its script argument is a package-owned file. `-c`, stdin and non-package scripts make the chain untrusted | Planned (M1) |
 | T04 | T | **Hook gaps.** Persistence written by a path the hooks miss: renaming a parent directory (`mv ~/.config ~/.config.old`, then recreate it), hard links, `truncate`, `chmod`/xattr changes, a symlink planted over a watched directory | Hook rename and unlink of **ancestors** of watched paths. Match on the resolved dentry at hook time. A bypass test suite (one fixture per technique) is an M1 exit criterion | **Open** |
 | T05 | T | **Unlisted locations.** Startup paths missing from §4A. Candidates to verify: `~/.local/share/systemd/user`, `~/.bash_profile`, `~/.bash_login`, `~/.zprofile`, `~/.zshenv`, `~/.zlogin`, `~/.xprofile`, `/etc/environment`, `/etc/ld.so.conf`, `/etc/systemd/system-generators`, `/etc/systemd/user-generators`, `/etc/mkinitcpio.conf.d`, boot loader entries, `~/.config/mimeapps.list` | Verify each against systemd, PAM, the shells and Plasma 6, and add it to a tier before M1 tests are written. ARCHITECTURE §8 already lists "full Plasma 6 autostart path list" | **Open** |
 | T06 | T | **Trust inherited by a swapped binary.** "Always allow this app here" is keyed on a path that the user can write (`~/.local/bin`, an AppImage), so X1 replaces the file and inherits the trust | Key allow rules on path **and** BLAKE3 hash **and** owner. A changed hash prompts again | Planned (M1) |
 | T07 | D | **Bad block stops updates or login** (A4) | pacman auto-allow; blocked tier scoped to listed paths; `phylax unblock-all` (admin); documented recovery from a TTY or rescue shell | Planned (M1) |
-| T08 | D, E | **What happens when `phylaxd` dies** (crash, OOM at `MemoryMax=64M`, `systemctl stop`). If the programs stay loaded, nothing can approve writes; if they unload, protection lapses | Choose deliberately and test it. Recommended: fail open (programs detach with the daemon), `phylax-notify` alerts at once, systemd restarts the daemon, posture turns red | **Open**: decision D2 |
+| T08 | D, E | **What happens when `phylaxd` dies** (crash, OOM at `MemoryMax=64M`, `systemctl stop`). If the programs stay loaded, nothing can approve writes; if they unload, protection lapses | Choose deliberately and test it. Fail open: programs are not pinned and detach with the daemon; `phylax-notify` alerts at once, systemd restarts the daemon, posture is red until blocking is back | Planned (M1): ADR 0005 |
 
 ### 4.2 Package trust and the transaction window (TB4; M1–M2)
 
 | ID | STRIDE | Threat | Mitigation | Status |
 | --- | --- | --- | --- | --- |
 | T09 | E, S | **Forged transaction window.** X1 or X3 opens the window (`phylax txn begin`) so its own writes are auto-accepted | Only a root caller whose chain is pacman running an alpm hook can open the window (check the D-Bus caller's uid and chain). Auto-accept only files that pacman's database records for packages in that transaction. Close on `end` or a timeout. Other root writes during the window are judged normally | Planned (M1): add as acceptance criteria |
-| T10 | E | **AUR scriptlets run as root inside a real transaction.** A malicious AUR package's `.install` script writes a systemd unit or `ld.so.preload`; under rule 3 of ADR 0004 this is trusted pacman activity | Provenance is recorded already. Proposal: writes during a transaction that are **not** files listed in the package (scriptlet side effects) and come from a foreign package (`pacman -Qm`) get the alert-and-revert path and a review prompt, never silent trust | **Open**: decision D1 |
+| T10 | E | **AUR scriptlets run as root inside a real transaction.** A malicious AUR package's `.install` script writes a systemd unit or `ld.so.preload`; under rule 3 of ADR 0004 this is trusted pacman activity | Side effects of a foreign (`pacman -Qm`) package's scriptlets take the alert-and-revert path and a review prompt, with the package as provenance. Files listed in the package and sync-repository scriptlets stay trusted | Planned (M1): ADR 0005 |
 | T11 | T | AUR `build()` writes persistence as the user | The chain includes `bash` running a non-package PKGBUILD, so it is untrusted (T03) and blocked | Planned (M1) |
 
 ### 4.3 D-Bus, polkit and the privileged helper (TB1, TB2; M0–M1)
@@ -129,7 +129,7 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 | T27 | T, E | **List hand-off into root.** The CLI (user) gives lists to the daemon (root), so untrusted data crosses TB5 into root | Hand-off goes through `phylax-actiond` with format and size validation, written atomically, root-owned | Planned (M2) |
 | T28 | D | **Mass false positive** from a bad feed rule | Clean-corpus test in the feed pipeline; feed hits only flag; a revoked bundle is honoured | Planned (M3b) |
 | T29 | I | **Lookups reveal what is on the machine.** Hashes sent to CIRCL or VirusTotal | Behind the online-checks switch; only hashes of programs named by events, never documents; files never uploaded; described in the privacy notes | Planned (M3) |
-| T30 | S, T | **Feed signing key or abuse.ch key stolen** from CI | Keys in a protected GitHub environment, used by one workflow; a rotation procedure; choice of signing method is decision D4 | **Open**: decision D4 |
+| T30 | S, T | **Feed signing key or abuse.ch key stolen** from CI | Keys in a protected GitHub environment, used by one workflow; a rotation procedure; signing method (Sigstore keyless or a CI-held Ed25519 key) chosen at M3b | Planned (M3b): ADR 0005 |
 
 ### 4.7 Development and release (TB7; all milestones)
 
@@ -141,14 +141,16 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 | T34 | S, T | **Owner account takeover** | Two-factor authentication; ruleset with no bypass; secret scanning and push protection | In place. Signed commits: not required (Accepted until M5) |
 | T35 | S, T | **Tampered or impersonated release.** A fake `phylax-git` on the AUR, or altered release files | Signed CI releases and checksums (M5); claim `phylax`, `phylax-bin` and `phylax-git` on the AUR before announcing; publish the signing key fingerprint in README and SECURITY.md | Planned (M5) |
 
-## 5. Decisions needed from the owner
+## 5. Owner decisions
 
-| ID | Question | Recommendation |
+Decided on 10 December 2026 and recorded in ADR 0005.
+
+| ID | Question | Decision |
 | --- | --- | --- |
-| D1 | Should scriptlet writes by **foreign (AUR) packages** inside a pacman transaction stay trusted? (T10) | No. Treat them as alert-and-revert with a review prompt; keep files listed in the package itself trusted. Record as an amendment to ADR 0004 rule 3 |
-| D2 | If `phylaxd` stops, fail **open** (writes allowed) or **closed** (writes blocked with nobody to approve)? (T08) | Fail open, alert immediately, restart automatically. Fail closed could stop updates and logins with no way to approve |
-| D3 | How to judge writes made by brokers such as the systemd user manager, `crontab` and dconf? (T01) | Judge by content (where the new entry points) for the M1 release; add D-Bus caller attribution later where the broker exposes it |
-| D4 | How the M3b feed is signed (T30) | Decide at M3b: Sigstore keyless signing tied to the workflow identity, or an Ed25519 key in a protected CI environment with documented rotation |
+| D1 | Should scriptlet writes by foreign (AUR) packages inside a pacman transaction stay trusted? (T10) | No: alert-and-revert with a review prompt. Files listed in the package and sync-repository scriptlets stay trusted |
+| D2 | If `phylaxd` stops, fail open or closed? (T08) | Fail open, alert immediately, restart automatically |
+| D3 | How to judge writes by brokers (systemd managers, `crontab`, dconf)? (T01) | By content: trusted only if the entry points at a package-owned file. D-Bus caller tracing after the M1 release |
+| D4 | How is the M3b feed signed? (T30) | Chosen at M3b between Sigstore keyless and a CI-held Ed25519 key |
 
 ## 6. Out of scope and residual risk
 
@@ -177,4 +179,5 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 10 December 2026 | 2 | Owner decisions D1–D4 recorded (ADR 0005); T01, T08, T10 and T30 moved from Open to Planned |
 | 10 December 2026 | 1 | First version, drafted before M1 blocking work |

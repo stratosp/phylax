@@ -48,4 +48,4 @@ section 1a.
 
 ## Status
 
-Accepted (2026-12-08).
+Accepted (2026-12-08). Rule 3 amended by ADR 0005 (AUR scriptlets).

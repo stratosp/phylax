@@ -42,4 +42,5 @@ override the built-in list (for example some Limine or AppArmor setups).
 
 ## Status
 
-Accepted (2026-12-08).
+Accepted (2026-12-08). Decision 3 amended by ADR 0005 (AUR scriptlets, brokers); failure
+mode set by ADR 0005.
