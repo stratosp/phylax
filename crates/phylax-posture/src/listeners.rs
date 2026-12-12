@@ -11,7 +11,7 @@ use std::path::Path;
 use phylax_core::Status;
 
 use crate::text::printable;
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "listeners";
 const TITLE: &str = "Network listeners";
@@ -27,6 +27,14 @@ impl Check for Listeners {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[
+            Reference::Ism("ISM-0380"),
+            Reference::Ism("ISM-1416"),
+            Reference::AsdHardening("general"),
+        ]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }

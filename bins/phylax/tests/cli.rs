@@ -209,3 +209,32 @@ fn version_and_help_exit_0() {
     assert!(!help.contains("--roots"), "--roots is hidden: {help}");
     assert_eq!(code(&phylax(&[])), 0, "no arguments prints the help");
 }
+
+#[test]
+fn posture_json_carries_each_checks_references_and_the_asd_section() {
+    let o = local("posture", "secure-boot-on", &["--json"]);
+    let v = json(&o);
+    let sb = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "secure-boot")
+        .expect("secure-boot item");
+    assert!(
+        sb["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "ism" && r["id"] == "ISM-1745"),
+        "{sb}"
+    );
+    assert!(v["asd_hardening"].is_array());
+}
+
+#[test]
+fn posture_asd_prints_coverage_without_reading_the_host() {
+    let o = local("posture", "secure-boot-on", &["--asd"]);
+    assert!(stdout(&o).contains("ASD hardening") || stdout(&o).contains("No ASD hardening"));
+    assert!(!stdout(&o).to_lowercase().contains("complian"));
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+}

@@ -11,7 +11,7 @@ use phylax_core::Status;
 
 use crate::text::{printable, shell_quote};
 use crate::users::{Home, homes};
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference, Strategy};
 
 const ID: &str = "flatpak";
 const TITLE: &str = "Flatpak app access";
@@ -27,6 +27,13 @@ impl Check for Flatpak {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[
+            Reference::Ism("ISM-1470"),
+            Reference::EssentialEight(Strategy::UserApplicationHardening),
+        ]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }

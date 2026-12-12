@@ -12,7 +12,7 @@ Create `src/<name>.rs`:
 
 use phylax_core::Status;
 
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "my-check"; // stable, kebab-case, unique
 const TITLE: &str = "My check";
@@ -24,6 +24,13 @@ pub struct MyCheck;
 impl Check for MyCheck {
     fn id(&self) -> &'static str { ID }
     fn title(&self) -> &'static str { TITLE }
+
+    fn references(&self) -> &'static [Reference] {
+        // ISM controls (checked against the vendored catalogue by a test), ASD hardening
+        // sections and Essential Eight strategies this check supports. Use `&[]` only with a
+        // comment saying why nothing applies.
+        &[Reference::Ism("ISM-0459")]
+    }
 
     fn run(&self, ctx: &Context) -> CheckResult {
         // Do the work in a function that returns Result, then map errors to Unknown.
@@ -90,3 +97,13 @@ vec![Box::new(secure_boot::SecureBoot), Box::new(my_check::MyCheck)]
 
 Then run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace` and `cargo deny check`.
+
+## 5. The references
+
+Every check declares what guidance it supports through `Check::references`. ISM IDs must
+exist in `data/ism-controls.json`, the vendored extract of ASD's OSCAL catalogue; a test
+fails otherwise. Choose the control by reading its statement (`phylax-posture` exposes
+`references::ism_catalogue().statement("ISM-1745")`), not by title or memory. ASD's full catalogue is committed unmodified in `data/upstream/` with its SHA-256 pinned; the
+binary embeds only the extract. To update after a quarterly ISM release, run
+`scripts/vendor-ism-catalogue.py` on the new `ISM_catalog.json` and commit the result. Sections of ASD's Linux hardening guide and the
+recommendation-to-check mapping live in `data/asd-linux-hardening.toml`.

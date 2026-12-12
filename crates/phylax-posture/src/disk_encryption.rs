@@ -6,7 +6,7 @@ use std::{fs, io};
 
 use phylax_core::Status;
 
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "disk-encryption";
 const TITLE: &str = "Disk encryption";
@@ -22,6 +22,10 @@ impl Check for DiskEncryption {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[Reference::Ism("ISM-0459")]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }

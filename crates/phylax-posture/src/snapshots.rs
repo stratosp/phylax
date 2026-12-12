@@ -9,7 +9,7 @@ use phylax_core::Status;
 use phylax_core::roots::Roots;
 
 use crate::time::days_from_civil;
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference, Strategy};
 
 const ID: &str = "snapshots";
 const TITLE: &str = "System snapshots";
@@ -25,6 +25,13 @@ impl Check for Snapshots {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[
+            Reference::Ism("ISM-1511"),
+            Reference::EssentialEight(Strategy::RegularBackups),
+        ]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }

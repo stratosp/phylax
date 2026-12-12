@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use phylax_core::Status;
 use phylax_core::config::Config;
 use phylax_core::roots::Roots;
-use phylax_posture::{Check, CheckResult, Context, registry, run_all, run_checks};
+use phylax_posture::{Check, CheckResult, Context, Reference, registry, run_all, run_checks};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,6 +25,10 @@ impl Check for Fixed {
     fn id(&self) -> &'static str {
         self.0
     }
+    fn references(&self) -> &'static [Reference] {
+        &[] // test double: supports no guidance
+    }
+
     fn title(&self) -> &'static str {
         "Fixed"
     }
@@ -40,6 +44,10 @@ impl Check for Failing {
     fn id(&self) -> &'static str {
         "failing"
     }
+    fn references(&self) -> &'static [Reference] {
+        &[] // test double: supports no guidance
+    }
+
     fn title(&self) -> &'static str {
         "Failing"
     }
@@ -56,6 +64,10 @@ impl Check for ReadsClock {
     fn id(&self) -> &'static str {
         "clock"
     }
+    fn references(&self) -> &'static [Reference] {
+        &[] // test double: supports no guidance
+    }
+
     fn title(&self) -> &'static str {
         "Clock"
     }
@@ -135,4 +147,23 @@ fn run_all_returns_one_result_per_registered_check_in_order() {
     for r in &results {
         assert_ne!(r.summary, "", "{} has no summary", r.id);
     }
+}
+
+#[test]
+fn every_registered_check_declares_a_reference() {
+    // `references` is a required trait method, so a new check cannot skip it. An empty list
+    // is allowed only with a comment in the check; none of the shipped checks need one.
+    for check in registry() {
+        assert!(
+            !check.references().is_empty(),
+            "{} supports no guidance; add a reference or justify an empty list",
+            check.id()
+        );
+    }
+}
+
+#[test]
+fn references_for_finds_a_check_by_id_and_is_empty_for_an_unknown_one() {
+    assert_ne!(phylax_posture::references_for("secure-boot"), &[]);
+    assert_eq!(phylax_posture::references_for("no-such-check"), &[]);
 }

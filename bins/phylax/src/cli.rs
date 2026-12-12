@@ -36,5 +36,10 @@ pub enum Command {
     /// Show whether protection is on, which modules are enabled and when posture last ran.
     Status,
     /// Show the security posture checks.
-    Posture,
+    Posture {
+        /// Show only coverage of ASD's "Hardening Linux workstations and servers" guide:
+        /// how many of its recommendations each section has checked.
+        #[arg(long)]
+        asd: bool,
+    },
 }

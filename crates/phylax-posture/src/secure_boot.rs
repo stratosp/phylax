@@ -9,7 +9,7 @@ use std::fs;
 use phylax_core::Status;
 use phylax_core::roots::Roots;
 
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "secure-boot";
 const TITLE: &str = "Secure Boot";
@@ -26,6 +26,10 @@ impl Check for SecureBoot {
 
     fn title(&self) -> &'static str {
         TITLE
+    }
+
+    fn references(&self) -> &'static [Reference] {
+        &[Reference::Ism("ISM-1745")]
     }
 
     fn run(&self, ctx: &Context) -> CheckResult {

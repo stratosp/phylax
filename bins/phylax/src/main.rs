@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{CommandFactory, Parser};
 use phylax_core::config::Config;
 use phylax_core::roots::Roots;
-use phylax_posture::Context;
+use phylax_posture::{Context, asd};
 
 use cli::{Cli, Command};
 use render::{EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE};
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
             ExitCode::from(EXIT_OK)
         }
         Some(Command::Status) => status(&cli),
-        Some(Command::Posture) => posture(&cli),
+        Some(Command::Posture { asd }) => posture(&cli, asd),
     }
 }
 
@@ -68,7 +68,7 @@ fn status(cli: &Cli) -> ExitCode {
     ExitCode::from(EXIT_OK)
 }
 
-fn posture(cli: &Cli) -> ExitCode {
+fn posture(cli: &Cli, asd_only: bool) -> ExitCode {
     let roots = roots(cli);
     let resolved = source::resolve(bus(cli), source::daemon_posture, || {
         let config = load_config(&roots);
@@ -81,10 +81,26 @@ fn posture(cli: &Cli) -> ExitCode {
     if let Some(notice) = &resolved.notice {
         eprintln!("{notice}");
     }
+    let results: Vec<(String, String)> = resolved
+        .value
+        .iter()
+        .map(|i| (i.id.clone(), i.status.clone()))
+        .collect();
+    let coverage = asd::coverage(&asd::Mapping::shipped(), &results);
+    let color = use_color(cli);
     if cli.json {
-        println!("{}", render::posture_json(&resolved.value, resolved.source));
+        println!(
+            "{}",
+            render::posture_json(&resolved.value, &coverage, resolved.source)
+        );
+    } else if asd_only {
+        print!("{}", render::asd_text(&coverage, color));
     } else {
-        print!("{}", render::posture_text(&resolved.value, use_color(cli)));
+        print!("{}", render::posture_text(&resolved.value, color));
+        if !coverage.is_empty() {
+            println!();
+            print!("{}", render::asd_text(&coverage, color));
+        }
     }
     ExitCode::from(render::posture_exit_code(&resolved.value))
 }

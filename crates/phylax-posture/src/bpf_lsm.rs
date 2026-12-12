@@ -6,7 +6,7 @@ use std::{fs, io};
 
 use phylax_core::Status;
 
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "bpf-lsm";
 const TITLE: &str = "Blocking protection (BPF-LSM)";
@@ -22,6 +22,13 @@ impl Check for BpfLsm {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[
+            Reference::Ism("ISM-1409"),
+            Reference::AsdHardening("general"),
+        ]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }

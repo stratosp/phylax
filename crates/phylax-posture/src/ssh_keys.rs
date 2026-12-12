@@ -12,7 +12,7 @@ use phylax_core::Status;
 
 use crate::text::{printable, shell_quote};
 use crate::users::{Home, homes};
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "ssh-keys";
 const TITLE: &str = "SSH keys";
@@ -28,6 +28,10 @@ impl Check for SshKeys {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[Reference::Ism("ISM-1449")]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }

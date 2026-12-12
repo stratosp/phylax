@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 use phylax_core::Status;
 
 use crate::time::days_from_civil;
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference, Strategy};
 
 const ID: &str = "updates";
 const TITLE: &str = "System updates";
@@ -27,6 +27,15 @@ impl Check for Updates {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[
+            Reference::Ism("ISM-1695"),
+            Reference::Ism("ISM-1696"),
+            Reference::EssentialEight(Strategy::PatchOperatingSystems),
+            Reference::AsdHardening("priority-patching"),
+        ]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         CheckResult::from_outcome(self, evaluate(ctx))
     }
