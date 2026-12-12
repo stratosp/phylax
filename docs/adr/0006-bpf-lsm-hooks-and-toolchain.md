@@ -1,0 +1,234 @@
+# 0006 — BPF-LSM hooks, privileges and toolchain
+
+## Context
+
+ADR 0003 decided to block untrusted writes with BPF-LSM and left four things unverified
+(`docs/ARCHITECTURE.md` section 8): which hooks cover create, rename, open-for-write and
+attribute changes; the minimum capabilities; whether the systemd sandbox still allows
+`bpf()`; and how the kernel side is built. This record settles what could be checked in the
+agent's cloud sandbox (Ubuntu 24.04, kernel 6.18.44, systemd 255, `bpf` active in
+`/sys/kernel/security/lsm`) and lists what still needs a real machine. It feeds the M1
+issues for `phylax-bpf`, the loader, and the packaging, and informs ADR 0007 (trust).
+
+**What the sandbox could not do.** Loading any BPF program of type LSM or tracing (even
+`return 0`) fails with `EPERM` before the verifier runs, although the process is root with
+`CAP_BPF` and `CAP_PERFMON`, the kernel has `CONFIG_BPF_LSM=y`, and socket-filter, kprobe and
+tracepoint programs load fine. The kernel reports "locked down from Kernel configuration"
+(integrity mode) and is a Firecracker guest; I did not find the cause and did not try to
+change the sandbox's settings. So **the proof that a program refuses a write is not in this
+record**; Appendix B has a script the owner runs on a real machine, and its result must be
+added before this record is accepted.
+
+## Decision
+
+### 1. Hooks
+
+Every hook below exists as `bpf_lsm_<name>` in the 6.18 kernel's BTF
+(`/sys/kernel/btf/vmlinux`, 280 hooks), which is the list of what a BPF-LSM program can
+attach to. Arguments were read from the BTF, not from memory.
+
+| Hook | Arguments | Use |
+| --- | --- | --- |
+| `file_open` | `file` | open for write (`f_mode & FMODE_WRITE`, `O_TRUNC`); also fires for the temporary file of `O_TMPFILE` |
+| `inode_create` | `dir, dentry, mode` | new regular file in a watched directory |
+| `inode_mkdir`, `inode_mknod` | `dir, dentry, mode[, dev]` | new directory or special file |
+| `inode_symlink` | `dir, dentry, name` | a symlink planted in, or over, a watched location |
+| `inode_link` | `old_dentry, dir, new_dentry` | hard link into a watched directory |
+| `inode_rename` | `old_dir, old_dentry, new_dir, new_dentry` | move into or out of a watched directory, and rename of an **ancestor** of a watched path (T04): the program walks the dentry's parents (bounded) |
+| `inode_unlink`, `inode_rmdir` | `dir, dentry` | removal, including an ancestor |
+| `inode_setattr` | `idmap, dentry, iattr` | `chmod`, `chown`, truncate by size (`ia_valid`) |
+| `path_truncate`, `file_truncate` | `path` / `file` | `truncate(2)` and `ftruncate(2)` |
+| `inode_setxattr`, `inode_removexattr`, `inode_set_acl`, `inode_remove_acl` | `idmap, dentry, name, ...` | xattr and ACL changes |
+| `bprm_check_security` | `bprm` | exec: which executable (and, for a script, which interpreter) is about to run |
+| `bprm_committed_creds` | `bprm` | exec has committed: the safe place to set the new image's trust |
+| `task_alloc` | `task, clone_flags` | `fork` and `clone`: inherit trust |
+| `sb_mount`, `move_mount`, `sb_remount`, `sb_umount`, `sb_pivotroot` | | a mount placed over a watched directory hides it; refused for untrusted callers |
+
+Notes:
+
+- The `path_*` hooks (`path_link`, `path_rename`, `path_mkdir` and so on) give a `struct path`
+  with the mount, which the `inode_*` hooks lack. They are an alternative, not an addition;
+  ADR 0007 picks one set per operation. Use the `inode_*` set by default because it sees
+  the same operation however the path was reached (bind mounts, `/proc/self/fd`, `openat`).
+- **`inode_tmpfile` is not attachable** on this kernel. An `O_TMPFILE` file is therefore
+  invisible until it is linked into a watched directory, at which point `inode_link` fires
+  (the `linkat` through `/proc/self/fd`). Appendix B's list and ADR 0007's bypass table
+  include this case.
+- `security_inode_setattr` runs for `truncate`, so `inode_setattr` and `path_truncate`
+  overlap; keep both and test the overlap.
+- Match by **dentry and inode identity** (device and inode number, kept in a hash map),
+  never by a path string (T04).
+
+### 2. Privileges and systemd sandbox
+
+Verified with `systemd-analyze` 255 here:
+
+- `bpf` belongs to systemd's `@privileged` syscall group, which `phylaxd.service` removes
+  (`SystemCallFilter=~@privileged @resources`). The unit must add it back, exactly as it
+  already does for `fchown`: `SystemCallFilter=fchown bpf`. Nothing else in `@privileged` is
+  needed for loading and attaching (aya uses `bpf()` only, plus reads of
+  `/sys/kernel/btf/vmlinux`, which `ProtectKernelTunables=yes` leaves readable).
+- With `CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_BPF CAP_PERFMON` and the syscall change,
+  `systemd-analyze security` still reports **1.5 OK**, the same as today.
+- `MemoryDenyWriteExecute=yes`, `PrivateDevices=yes`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`
+  and `PrivateNetwork=yes` do not conflict with loading BPF: the JIT runs in the kernel.
+  `CAP_SYS_RESOURCE` (memlock) is not needed on kernels from 5.11, which account BPF memory
+  to the memory cgroup (`MemoryMax=64M` therefore also bounds map memory; measure it).
+
+**Not verified (needs a real machine, Appendix B):** that `CAP_BPF` and `CAP_PERFMON`
+suffice to load and attach an LSM program without `CAP_SYS_ADMIN`. The kernel's loading
+rules, as I understand them, require `CAP_BPF` for any program and `CAP_PERFMON` for the
+tracing-style pointer reads an LSM program makes; the owner's run drops capabilities one at
+a time and records the result. Until then the unit changes above are proposals.
+
+### 3. Toolchain
+
+Built and checked here (nothing installed into the repository):
+
+| Piece | Version | Result |
+| --- | --- | --- |
+| Rust nightly | `nightly-2026-12-11` (rustc 1.102.0-nightly, LLVM 23.1.7) | installed with `rust-src` |
+| `bpf-linker` | 0.13.0 | built with `--no-default-features --features llvm-23,no-llvm-linking`, linking rustc's own `libLLVM` (needs `RUSTFLAGS="-C link-arg=<sysroot>/lib/libLLVM.so.* -C link-arg=-Wl,-rpath,<sysroot>/lib"`); the default build wants a system LLVM 21 to 23 which Ubuntu 24.04 does not have |
+| `aya-ebpf` | 0.3.0 | a program `#[lsm(hook = "file_open")]` built with `-Z build-std=core`, target `bpfel-unknown-none`, to a 976-byte object with a `lsm/file_open` section |
+| `aya` (loader) | 0.16.0 | not exercised (cannot load here) |
+
+Consequences for the project:
+
+1. **MSRV.** `aya` 0.16.0 and `aya-ebpf` 0.3.0 declare `rust-version = "1.98.0"`; the
+   workspace says 1.89. Using `aya` in `phylaxd` means raising the workspace
+   `rust-version` to 1.98 (Arch ships current stable, which is 1.100 today).
+2. **Nightly only for the kernel side.** `crates/phylax-bpf` is not a workspace member and
+   carries its own `rust-toolchain.toml` pinned to a dated nightly; the rest stays on stable.
+3. **Packaging is the hard part.** A PKGBUILD must not download a toolchain during `build()`.
+   Options for the BPF object: (a) pin a nightly through `rustup` in `prepare()` (network,
+   not reproducible); (b) `RUSTC_BOOTSTRAP=1` with stable (works, but unsupported); (c) build
+   in CI and ship the object (supply-chain cost: the object must be reproducible and signed);
+   (d) write the kernel side in C. Option (d) is proven here: `clang` 18 with
+   `-target bpf` compiled a CO-RE program whose field offsets libbpf relocated against the
+   running kernel (`file->f_inode`, `inode->i_ino`, `file->f_mode`), needs only `clang` and
+   `libbpf` from the official repositories, and aya can still load the object. It gives up
+   "the kernel side is Rust" from ADR 0003.
+4. **Open risk: CO-RE from Rust.** The C spike shows field offsets are relocated by libbpf.
+   I could not confirm that `aya-ebpf` 0.3.0 emits equivalent relocations for reads of
+   kernel structs (the crate has no `preserve_access_index` helper); without them the object
+   would hard-code struct offsets for one kernel, which is unacceptable for a rolling distro.
+   **Gate in the `bpf-skel` issue:** build a program that reads `file->f_inode->i_ino` from
+   Rust and show the object carries BTF field relocations (`.BTF.ext`) that the loader
+   resolves on two different kernels. If the gate fails, or a PKGBUILD that needs no network
+   cannot be written, the kernel side becomes C (option d) and ADR 0003 decision 5 is amended.
+
+**Recommendation:** keep ADR 0003's Rust kernel side as the primary plan, behind that gate,
+and decide at the gate. If you would rather decide now: choose C, because it is the only
+option verified end to end here and it keeps the build inside the official repositories.
+
+### 4. Kernel range and budget
+
+- BPF-LSM needs 5.7; the design also uses ring buffers (5.8), task-local storage (5.11),
+  BPF links and BTF with CO-RE. Target the kernels Arch and CachyOS ship (6.x, plus
+  `linux-lts` 6.12) and refuse to load below 6.1 with a clear posture message. The floor is a
+  judgement, not a measurement; the owner's run in Appendix B records the kernels it was
+  tried on.
+- **Overhead budget** (not measured, no way to load here): a hook that does not match a
+  watched identity returns after one hash lookup. The `bpf-hooks` issue must show less than
+  2% wall-clock regression on a workspace `cargo build` (a write-heavy workload) with the
+  hooks loaded and no matching paths, and report the ring buffer and map memory.
+
+## Consequences
+
+- `dist/systemd/phylaxd.service` needs `bpf` added to the syscall allow-list and the two
+  capabilities, in the `failopen` and `dist-m1` issues; this record is their source.
+- The `bpf-skel` issue starts with the Rust CO-RE gate, and `bpf-hooks` implements the table
+  above, adjusted by ADR 0007.
+- The workspace MSRV rises to 1.98 when `aya` is first used.
+- Threats: T04 (hook gaps) gets its hook table here; T02 and T03 need ADR 0007 (this record only
+  confirms `bprm_*` and `task_alloc` are attachable); T08 (fail-open) relies on the programs
+  not being pinned, which the loader issue tests on a real kernel.
+- Remaining checks need the owner's machine (Appendix B). Nothing here is measured on
+  Arch or CachyOS.
+
+## Status
+
+Proposed. Not to be accepted until the owner has run Appendix B and its output is added.
+
+## Appendix A — what was run
+
+- Hook list and arguments: a BTF parser over `/sys/kernel/btf/vmlinux`, filtered on
+  `bpf_lsm_*` (280 hooks; `inode_tmpfile` absent).
+- C spike (clang 18, libbpf 1.3.0): `SEC("lsm/file_open")` reading `file->f_inode->i_ino` and
+  `file->f_mode` through `BPF_CORE_READ`. libbpf matched the structs against the kernel's
+  BTF and patched the offsets (`f_inode` 32, `i_ino` 64, `f_mode` 4 here) before the kernel
+  refused the load with `EPERM` (empty verifier log), the same as for a program that only
+  returns `ret`. Raw `BPF_PROG_LOAD` for socket-filter, kprobe and tracepoint programs
+  succeeded in the same process.
+- Rust spike: the toolchain row of the table above.
+- `systemd-analyze syscall-filter` (255) for the group of `bpf`;
+  `systemd-analyze security --offline` on the current unit and on the unit with the changes.
+
+## Appendix B — what the owner runs
+
+On the target machine (`pacman -S clang libbpf`), as root. `lsm.bpf.c`:
+
+```c
+#include <linux/bpf.h>
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+#include <bpf/bpf_tracing.h>
+
+#pragma clang attribute push (__attribute__((preserve_access_index)), apply_to = record)
+struct inode { unsigned long i_ino; };
+struct file { struct inode *f_inode; unsigned int f_mode; };
+#pragma clang attribute pop
+
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1);
+         __type(key, __u32); __type(value, __u64); } target SEC(".maps");
+
+SEC("lsm/file_open")
+int BPF_PROG(deny_open, struct file *file, int ret)
+{
+    __u32 k = 0;
+    __u64 *ino = bpf_map_lookup_elem(&target, &k);
+    if (ret || !ino) return ret;
+    if (BPF_CORE_READ(file, f_inode, i_ino) == *ino && (BPF_CORE_READ(file, f_mode) & 0x2))
+        return -1; /* -EPERM */
+    return 0;
+}
+char LICENSE[] SEC("license") = "GPL";
+```
+
+`load.c` opens `lsm.bpf.o`, stores the inode number of its first argument in the map,
+attaches the program with `bpf_program__attach`, prints `attached`, sleeps for its second
+argument and exits (exit closes the link, so the program detaches):
+
+```c
+#include <bpf/libbpf.h>
+#include <bpf/bpf.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    struct stat st; if (stat(argv[1], &st)) { perror("stat"); return 1; }
+    struct bpf_object *o = bpf_object__open_file("lsm.bpf.o", NULL);
+    if (libbpf_get_error(o) || bpf_object__load(o)) { fprintf(stderr, "load failed\n"); return 1; }
+    __u32 k = 0; __u64 v = st.st_ino;
+    bpf_map_update_elem(bpf_object__find_map_fd_by_name(o, "target"), &k, &v, 0);
+    struct bpf_link *l = bpf_program__attach(bpf_object__find_program_by_name(o, "deny_open"));
+    if (libbpf_get_error(l)) { fprintf(stderr, "attach failed\n"); return 1; }
+    printf("attached\n"); fflush(stdout); sleep(atoi(argv[2])); return 0;
+}
+```
+
+```sh
+clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -c lsm.bpf.c -o lsm.bpf.o
+gcc load.c -o load -lbpf
+echo orig > t.txt
+./load t.txt 8 &            # prints "attached"
+echo more >> t.txt          # expect: Operation not permitted
+cat t.txt                   # expect: orig (reads still work)
+wait
+echo more >> t.txt          # expect: succeeds (the program detached on exit)
+```
+
+Then repeat the `./load` line under `capsh --drop=...` (or `setpriv --bounding-set`) keeping
+only `cap_bpf,cap_perfmon` and note whether it still loads and attaches; add `cap_sys_admin`
+if not. Record the kernel (`uname -r`), `cat /sys/kernel/security/lsm`, and the outputs.
