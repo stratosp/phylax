@@ -15,9 +15,8 @@ issues for `phylax-bpf`, the loader, and the packaging, and informs ADR 0007 (tr
 `CAP_BPF` and `CAP_PERFMON`, the kernel has `CONFIG_BPF_LSM=y`, and socket-filter, kprobe and
 tracepoint programs load fine. The kernel reports "locked down from Kernel configuration"
 (integrity mode) and is a Firecracker guest; I did not find the cause and did not try to
-change the sandbox's settings. So **the proof that a program refuses a write is not in this
-record**; Appendix B has a script the owner runs on a real machine, and its result must be
-added before this record is accepted.
+change the sandbox's settings. The proof of blocking and the capability minimisation were
+therefore run by the owner on a real machine (Appendix B, results in Appendix C).
 
 ## Decision
 
@@ -75,11 +74,13 @@ Verified with `systemd-analyze` 255 here:
   `CAP_SYS_RESOURCE` (memlock) is not needed on kernels from 5.11, which account BPF memory
   to the memory cgroup (`MemoryMax=64M` therefore also bounds map memory; measure it).
 
-**Not verified (needs a real machine, Appendix B):** that `CAP_BPF` and `CAP_PERFMON`
-suffice to load and attach an LSM program without `CAP_SYS_ADMIN`. The kernel's loading
-rules, as I understand them, require `CAP_BPF` for any program and `CAP_PERFMON` for the
-tracing-style pointer reads an LSM program makes; the owner's run drops capabilities one at
-a time and records the result. Until then the unit changes above are proposals.
+**Verified on the owner's machine (Appendix C):** `CAP_BPF` + `CAP_PERFMON` (plus
+`CAP_DAC_READ_SEARCH`, which the unit already has) are enough to load and attach an LSM
+program; without `CAP_PERFMON` the load fails with `-EPERM`; `CAP_SYS_ADMIN` in place of
+`CAP_BPF` also works but is not needed, so it must not be granted. The proposed
+`CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_BPF CAP_PERFMON` is therefore the minimum.
+Loading in a unit under the full sandbox (`MemoryDenyWriteExecute`, the syscall filter and so
+on) has not been run yet; the `failopen` issue tests it.
 
 ### 3. Toolchain
 
@@ -124,10 +125,12 @@ option verified end to end here and it keeps the build inside the official repos
 ### 4. Kernel range and budget
 
 - BPF-LSM needs 5.7; the design also uses ring buffers (5.8), task-local storage (5.11),
-  BPF links and BTF with CO-RE. Target the kernels Arch and CachyOS ship (6.x, plus
+  BPF links and BTF with CO-RE. Target the kernels Arch and CachyOS ship (6.x and 7.x, plus
   `linux-lts` 6.12) and refuse to load below 6.1 with a clear posture message. The floor is a
-  judgement, not a measurement; the owner's run in Appendix B records the kernels it was
-  tried on.
+  judgement, not a measurement. The hook table was read from a 6.18 kernel's BTF and
+  `file_open` was run on CachyOS 7.3.8; the other hooks are expected to match on 7.x but
+  were not run there, so `bpf-hooks` re-checks each against the running kernel at start-up
+  (a missing hook is a posture error, not a crash).
 - **Overhead budget** (not measured, no way to load here): a hook that does not match a
   watched identity returns after one hash lookup. The `bpf-hooks` issue must show less than
   2% wall-clock regression on a workspace `cargo build` (a write-heavy workload) with the
@@ -143,12 +146,13 @@ option verified end to end here and it keeps the build inside the official repos
 - Threats: T04 (hook gaps) gets its hook table here; T02 and T03 need ADR 0007 (this record only
   confirms `bprm_*` and `task_alloc` are attachable); T08 (fail-open) relies on the programs
   not being pinned, which the loader issue tests on a real kernel.
-- Remaining checks need the owner's machine (Appendix B). Nothing here is measured on
-  Arch or CachyOS.
+- Still unmeasured: overhead, map and ring-buffer memory, behaviour under the full systemd
+  sandbox, and every hook other than `file_open` on a 7.x kernel.
 
 ## Status
 
-Proposed. Not to be accepted until the owner has run Appendix B and its output is added.
+Proposed. The owner accepts it by merging. Open items for the issues that follow: the Rust
+CO-RE gate and offline packaging (section 3), and the measurements listed above.
 
 ## Appendix A — what was run
 
@@ -232,3 +236,19 @@ echo more >> t.txt          # expect: succeeds (the program detached on exit)
 Then repeat the `./load` line under `capsh --drop=...` (or `setpriv --bounding-set`) keeping
 only `cap_bpf,cap_perfmon` and note whether it still loads and attaches; add `cap_sys_admin`
 if not. Record the kernel (`uname -r`), `cat /sys/kernel/security/lsm`, and the outputs.
+
+## Appendix C — owner's results (CachyOS, kernel 7.3.8-1-cachyos)
+
+`/sys/kernel/security/lsm`: `capability,landlock,lockdown,yama,bpf`; lockdown `[none]`.
+
+| Test | Result |
+| --- | --- |
+| Full root: write to the target file while attached | `Operation not permitted`; reads still worked (`orig`) |
+| Same file after the loader exited | write succeeded: the program detaches on exit (fail-open, T08) |
+| Bounding set `bpf`, `perfmon`, `dac_read_search` | `attached`; write refused |
+| `bpf`, `dac_read_search` (no `perfmon`) | `BPF program load failed: -EPERM` |
+| `sys_admin`, `dac_read_search` (no `bpf`) | `attached` |
+
+A first attempt with only `bpf` and `perfmon` failed in `stat`, because root without
+`CAP_DAC_READ_SEARCH` could not enter the owner's 0700 temporary directory; that is a flaw
+in the test, not a finding.

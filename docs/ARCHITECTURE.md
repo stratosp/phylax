@@ -292,8 +292,8 @@ cookie stores or `~/.ssh`.
   `ReadWritePaths=/var/lib/phylax`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`,
   `SystemCallFilter=@system-service` (must still allow `bpf()`), capabilities
   `CAP_DAC_READ_SEARCH` plus `CAP_BPF` and `CAP_PERFMON` for the blocking programs (ADR 0006:
-  `bpf` is in systemd's `@privileged` group, so the unit adds `bpf` back; whether those two
-  capabilities suffice is checked on real hardware), `MemoryMax=64M`.
+  `bpf` is in systemd's `@privileged` group, so the unit adds `bpf` back; the two capabilities
+  are the verified minimum), `MemoryMax=64M`.
 - **Limits:** a process that already has root can disable any user-space tool. The goal
   is to catch user-level malware and the moment it tries to persist or escalate.
 
@@ -342,9 +342,9 @@ Open: which AUR scanner to recommend (support both aur-scanner and pkgwatch thro
 output); relationship with ClamUI (companion with hand-off recommended); Kunai before own
 eBPF for the behaviour sensor.
 
-To verify: that `CAP_BPF` and `CAP_PERFMON` alone load and attach the programs, and that a
-program refuses a write on a real machine (ADR 0006, appendix B; hook list, `bpf()` in the
-sandbox and toolchain are settled there); whether the Rust kernel side gets CO-RE
+To verify: that the programs load under the unit's full sandbox; overhead and map memory
+(ADR 0006; the hook list, capabilities, `bpf()` in the sandbox and blocking on a real machine
+are settled there); whether the Rust kernel side gets CO-RE
 relocations and builds without network (ADR 0006, gate in the `bpf-skel` issue); `bpf` in
 `/sys/kernel/security/lsm` on target machines and how common `lsm=` overrides are; reading
 the process chain at the hook without races; aur-scanner and pkgwatch output formats;
