@@ -118,9 +118,11 @@ Consequences for the project:
    resolves on two different kernels. If the gate fails, or a PKGBUILD that needs no network
    cannot be written, the kernel side becomes C (option d) and ADR 0003 decision 5 is amended.
 
-**Recommendation:** keep ADR 0003's Rust kernel side as the primary plan, behind that gate,
-and decide at the gate. If you would rather decide now: choose C, because it is the only
-option verified end to end here and it keeps the build inside the official repositories.
+**Decision (owner, 12 December 2026): the kernel side stays Rust**, as ADR 0003 says. The gate
+above stays as a check, not as a switch: if `aya-ebpf` cannot emit CO-RE relocations, or no
+offline PKGBUILD can be written, the `bpf-skel` issue reports back to the owner with the
+options (a fix in `aya-ebpf` or `bpf-linker`, a dated nightly built in CI and shipped
+signed, or C), and nothing changes language without a new decision.
 
 ### 4. Kernel range and budget
 
@@ -140,7 +142,8 @@ option verified end to end here and it keeps the build inside the official repos
 
 - `dist/systemd/phylaxd.service` needs `bpf` added to the syscall allow-list and the two
   capabilities, in the `failopen` and `dist-m1` issues; this record is their source.
-- The `bpf-skel` issue starts with the Rust CO-RE gate, and `bpf-hooks` implements the table
+- The `bpf-skel` issue starts with the Rust CO-RE gate (Rust is decided; a failed gate goes
+  back to the owner), and `bpf-hooks` implements the table
   above, adjusted by ADR 0007.
 - The workspace MSRV rises to 1.98 when `aya` is first used.
 - Threats: T04 (hook gaps) gets its hook table here; T02 and T03 need ADR 0007 (this record only
