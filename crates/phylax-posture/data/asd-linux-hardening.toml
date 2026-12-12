@@ -1,0 +1,17 @@
+# Mapping from ASD's "Hardening Linux workstations and servers" to Phylax posture checks.
+#
+# Every recommendation in the guide that applies to an Arch / CachyOS desktop is one
+# [[recommendation]]. Section ids and titles follow the guide's own numbering and wording;
+# they are transcribed from the guide, never invented. Fields:
+#
+#   section     id of a [[section]] below
+#   summary     the recommendation in one line
+#   check       a Phylax check id (see `phylax posture --json`), or "none"
+#   integrated  optional: the tool that already covers it (for example "lynis", reached
+#               through ClamUI), so Phylax links to it instead of re-implementing it
+#   status      "applicable" (the default) or "not-applicable" (needs `reason`; used for
+#               server-only recommendations)
+#   reason      why a recommendation is not applicable
+#
+# STATUS: the guide's recommendations have not been transcribed yet (issue #31). The
+# mapping is deliberately empty rather than guessed.

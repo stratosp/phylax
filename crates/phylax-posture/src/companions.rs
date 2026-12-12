@@ -6,7 +6,7 @@ use std::path::Path;
 use phylax_core::Status;
 
 use crate::users::homes;
-use crate::{Check, CheckResult, Context};
+use crate::{Check, CheckResult, Context, Reference};
 
 const ID: &str = "companions";
 const TITLE: &str = "Companion tools";
@@ -22,6 +22,10 @@ impl Check for Companions {
     fn title(&self) -> &'static str {
         TITLE
     }
+    fn references(&self) -> &'static [Reference] {
+        &[Reference::Ism("ISM-1417")]
+    }
+
     fn run(&self, ctx: &Context) -> CheckResult {
         evaluate(ctx)
     }

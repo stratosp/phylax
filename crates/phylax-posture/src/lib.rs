@@ -16,11 +16,15 @@ use phylax_core::Status;
 use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 
+pub use references::{Reference, Strategy};
+
+pub mod asd;
 pub mod bpf_lsm;
 pub mod companions;
 pub mod disk_encryption;
 pub mod flatpak;
 pub mod listeners;
+pub mod references;
 pub mod secure_boot;
 pub mod snapshots;
 pub mod ssh_keys;
@@ -63,6 +67,10 @@ pub trait Check {
     fn id(&self) -> &'static str;
     /// Human-readable name.
     fn title(&self) -> &'static str;
+    /// The guidance this check supports (ISM controls, ASD hardening sections, Essential Eight
+    /// strategies). Required, so a new check cannot skip it: return `&[]` with a comment
+    /// saying why if nothing applies.
+    fn references(&self) -> &'static [Reference];
     /// Runs the check against `ctx`.
     fn run(&self, ctx: &Context) -> CheckResult;
 }
@@ -146,6 +154,15 @@ pub fn registry() -> Vec<Box<dyn Check>> {
         Box::new(companions::Companions),
         Box::new(updates::Updates),
     ]
+}
+
+/// The references of the check with id `id`, or an empty slice if there is no such check.
+#[must_use]
+pub fn references_for(id: &str) -> &'static [Reference] {
+    registry()
+        .iter()
+        .find(|c| c.id() == id)
+        .map_or(&[], |c| c.references())
 }
 
 /// Runs the given checks in order.

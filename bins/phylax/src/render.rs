@@ -4,6 +4,8 @@
 use std::fmt::Write as _;
 
 use phylax_dbus::{PostureItem, StatusInfo};
+use phylax_posture::asd::SectionCoverage;
+use phylax_posture::references_for;
 use serde_json::{Map, Value, json};
 
 use crate::source::Source;
@@ -64,11 +66,18 @@ pub fn posture_text(items: &[PostureItem], color: bool) -> String {
     out
 }
 
-/// The posture results as JSON: `{"source": ..., "items": [...]}`. An absent fix is `null`.
-pub fn posture_json(items: &[PostureItem], source: Source) -> String {
+/// The posture results as JSON: `{"source": ..., "items": [...], "asd_hardening": [...]}`.
+/// An absent fix is `null`. Each item lists the guidance it supports as `references`
+/// (`kind`, `id`, `label`), looked up by check id; `asd_hardening` is the per-section
+/// coverage of ASD's Linux hardening guide and is empty when the mapping has no sections.
+pub fn posture_json(items: &[PostureItem], coverage: &[SectionCoverage], source: Source) -> String {
     let items: Vec<Value> = items
         .iter()
         .map(|i| {
+            let references: Vec<Value> = references_for(&i.id)
+                .iter()
+                .map(|r| json!({"kind": r.kind(), "id": r.id(), "label": r.label()}))
+                .collect();
             json!({
                 "id": i.id,
                 "title": i.title,
@@ -76,10 +85,69 @@ pub fn posture_json(items: &[PostureItem], source: Source) -> String {
                 "summary": i.summary,
                 "detail": i.detail,
                 "fix": if i.fix.is_empty() { Value::Null } else { Value::from(i.fix.as_str()) },
+                "references": references,
             })
         })
         .collect();
-    pretty(&json!({ "source": source.as_str(), "items": items }))
+    pretty(&json!({
+        "source": source.as_str(),
+        "items": items,
+        "asd_hardening": coverage.iter().map(coverage_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn coverage_json(c: &SectionCoverage) -> Value {
+    json!({
+        "section": c.section.id,
+        "title": c.section.title,
+        "applicable": c.total,
+        "checked": c.checked,
+        "integrated": c.integrated,
+        "not_applicable": c.not_applicable,
+        "recommendations": c.items.iter().map(|i| json!({
+            "summary": i.recommendation.summary,
+            "check": i.recommendation.check_id(),
+            "integrated": i.recommendation.integrated,
+            "status": i.status,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The ASD hardening coverage as text: "n of m recommendations checked" per section, then
+/// each recommendation with the status of the check that covers it, or the tool that does.
+/// The wording says "aligned with", never "compliant". Empty when nothing is mapped.
+pub fn asd_text(coverage: &[SectionCoverage], color: bool) -> String {
+    if coverage.is_empty() {
+        return "No ASD hardening recommendations are mapped yet.\n".into();
+    }
+    let mut out = String::from(
+        "ASD hardening (alignment with \"Hardening Linux workstations and servers\"):\n",
+    );
+    for c in coverage {
+        let _ = writeln!(
+            out,
+            "  {} {}: {} of {} recommendations checked",
+            c.section.id, c.section.title, c.checked, c.total
+        );
+        if c.integrated > 0 {
+            let _ = writeln!(
+                out,
+                "{INDENT}{} covered by an integrated tool",
+                c.integrated
+            );
+        }
+        for item in &c.items {
+            let r = &item.recommendation;
+            let tag = match (&item.status, r.check_id(), &r.integrated) {
+                (Some(status), _, _) => paint(&format!("{status:<7}"), status_color(status), color),
+                (None, Some(_), _) => format!("{:<7}", "not run"),
+                (None, None, Some(tool)) => format!("{:<7}", format!("via {tool}")),
+                (None, None, None) => format!("{:<7}", "-"),
+            };
+            let _ = writeln!(out, "    [{tag}] {}", r.summary);
+        }
+    }
+    out
 }
 
 /// The daemon status as text. `now` (Unix seconds) is injected so tests control the clock.
@@ -368,19 +436,82 @@ mod tests {
             item("sb", "Secure Boot", "green", "ok", "", ""),
         ];
         let v: serde_json::Value =
-            serde_json::from_str(&posture_json(&items, Source::System)).unwrap();
+            serde_json::from_str(&posture_json(&items, &[], Source::System)).unwrap();
         assert_eq!(
             v,
             json!({
                 "source": "system-bus",
                 "items": [
                     {"id": "disk", "title": "Disk encryption", "status": "red",
-                     "summary": "sum", "detail": "det", "fix": "do it"},
+                     "summary": "sum", "detail": "det", "fix": "do it", "references": []},
                     {"id": "sb", "title": "Secure Boot", "status": "green",
-                     "summary": "ok", "detail": "", "fix": null},
-                ]
+                     "summary": "ok", "detail": "", "fix": null, "references": []},
+                ],
+                "asd_hardening": []
             })
         );
+    }
+
+    #[test]
+    fn posture_json_lists_each_checks_references() {
+        let items = [item("secure-boot", "Secure Boot", "green", "ok", "", "")];
+        let v: serde_json::Value =
+            serde_json::from_str(&posture_json(&items, &[], Source::Local)).unwrap();
+        let refs = v["items"][0]["references"].as_array().unwrap();
+        assert!(refs.contains(&json!({"kind": "ism", "id": "ISM-1745", "label": "ISM-1745"})));
+    }
+
+    fn sample_coverage() -> Vec<SectionCoverage> {
+        use phylax_posture::asd::{Mapping, coverage};
+        let mapping = Mapping::parse(
+            "[[section]]\nid = \"1\"\ntitle = \"Firmware\"\n\
+             [[recommendation]]\nsection = \"1\"\nsummary = \"Enable Secure Boot\"\ncheck = \"secure-boot\"\n\
+             [[recommendation]]\nsection = \"1\"\nsummary = \"Audit with Lynis\"\ncheck = \"none\"\nintegrated = \"lynis\"\n\
+             [[recommendation]]\nsection = \"1\"\nsummary = \"Set a firmware password\"\ncheck = \"none\"\n",
+        )
+        .unwrap();
+        coverage(&mapping, &[("secure-boot".into(), "green".into())])
+    }
+
+    #[test]
+    fn asd_text_shows_coverage_per_section_and_each_recommendation() {
+        let text = asd_text(&sample_coverage(), false);
+        assert!(
+            text.contains("1 Firmware: 1 of 3 recommendations checked"),
+            "{text}"
+        );
+        assert!(text.contains("[green  ] Enable Secure Boot"), "{text}");
+        assert!(text.contains("[via lynis] Audit with Lynis"), "{text}");
+        assert!(text.contains("[-      ] Set a firmware password"), "{text}");
+        assert!(
+            !text.to_lowercase().contains("complian"),
+            "never claims compliance: {text}"
+        );
+    }
+
+    #[test]
+    fn asd_text_with_nothing_mapped_says_so() {
+        assert_eq!(
+            asd_text(&[], false),
+            "No ASD hardening recommendations are mapped yet.\n"
+        );
+    }
+
+    #[test]
+    fn asd_json_has_per_section_counts() {
+        let v: serde_json::Value =
+            serde_json::from_str(&posture_json(&[], &sample_coverage(), Source::Local)).unwrap();
+        let s = &v["asd_hardening"][0];
+        assert_eq!(
+            (
+                s["section"].as_str(),
+                s["checked"].as_u64(),
+                s["integrated"].as_u64()
+            ),
+            (Some("1"), Some(1), Some(1))
+        );
+        assert_eq!(s["recommendations"][0]["status"], "green");
+        assert_eq!(s["recommendations"][2]["check"], serde_json::Value::Null);
     }
 
     #[test]
