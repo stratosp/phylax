@@ -13,5 +13,114 @@
 #               server-only recommendations)
 #   reason      why a recommendation is not applicable
 #
-# STATUS: the guide's recommendations have not been transcribed yet (issue #31). The
-# mapping is deliberately empty rather than guessed.
+# Source: ASD, "Hardening Linux workstations and servers" (last updated October 2026),
+# (c) Commonwealth of Australia, CC BY 4.0. The guide's headings are unnumbered, so section
+# ids here are short slugs of its headings. Recommendations are its bullets and
+# paragraphs, one entry each. Where Lynis (reached through ClamUI) covers a recommendation,
+# Phylax links to it instead of re-implementing it (ADR 0002).
+
+[[section]]
+id = "priority-patching"
+title = "Priority hardening: Application and operating system patching"
+
+[[section]]
+id = "priority-mfa"
+title = "Priority hardening: Multi-factor authentication"
+
+[[section]]
+id = "priority-admin"
+title = "Priority hardening: Restricting administrative privileges"
+
+[[section]]
+id = "priority-app-control"
+title = "Priority hardening: Application control"
+
+[[section]]
+id = "general"
+title = "General hardening of Linux environments"
+
+[[recommendation]]
+section = "priority-patching"
+summary = "Patch applications and the operating system in a timely way"
+check = "updates"
+
+[[recommendation]]
+section = "priority-mfa"
+summary = "Use a multi-factor solution that supports Linux (drivers and PAM modules)"
+check = "none"
+
+[[recommendation]]
+section = "priority-admin"
+summary = "Minimise the number of users with administrative privileges (audit sudoers and admin groups)"
+check = "none"
+
+[[recommendation]]
+section = "priority-admin"
+summary = "No ordinary user has a user or group identifier of 0"
+check = "none"
+
+[[recommendation]]
+section = "priority-admin"
+summary = "Administer with sudo instead of logging in as an administrative account"
+check = "none"
+
+[[recommendation]]
+section = "priority-app-control"
+summary = "Control which applications may run (fapolicyd: path, hash, MIME type or package-manager trust)"
+check = "none"
+
+[[recommendation]]
+section = "general"
+summary = "Run key at-risk services as unique restricted users"
+check = "none"
+
+[[recommendation]]
+section = "general"
+summary = "Disable unrequired operating system functionality, including unrequired network services"
+check = "listeners"
+
+[[recommendation]]
+section = "general"
+summary = "Apply additional security policy enforcement such as SELinux or AppArmor"
+check = "bpf-lsm"
+
+[[recommendation]]
+section = "general"
+summary = "Harden the configuration and permissions of key files (access.conf, hosts, nsswitch.conf)"
+check = "none"
+integrated = "lynis"
+
+[[recommendation]]
+section = "general"
+summary = "Mount partitions that users can write to with noexec"
+check = "none"
+integrated = "lynis"
+
+[[recommendation]]
+section = "general"
+summary = "Inventory binaries; uninstall those users do not need or remove their setuid permission"
+check = "none"
+integrated = "lynis"
+
+[[recommendation]]
+section = "general"
+summary = "Use a software firewall on all interfaces, for IPv4 and IPv6 (or disable IPv6)"
+check = "none"
+integrated = "lynis"
+
+[[recommendation]]
+section = "general"
+summary = "Perform tasks with least privileges"
+check = "none"
+
+[[recommendation]]
+section = "general"
+summary = "Apply role-specific hardening (for example Apache HTTP Server guidance)"
+check = "none"
+status = "not-applicable"
+reason = "Server-role hardening; a desktop does not run a server role"
+
+[[recommendation]]
+section = "general"
+summary = "Implement the distribution vendor's security guidance as far as practical"
+check = "none"

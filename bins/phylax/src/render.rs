@@ -126,8 +126,8 @@ pub fn asd_text(coverage: &[SectionCoverage], color: bool) -> String {
     for c in coverage {
         let _ = writeln!(
             out,
-            "  {} {}: {} of {} recommendations checked",
-            c.section.id, c.section.title, c.checked, c.total
+            "  {}: {} of {} recommendations checked",
+            c.section.title, c.checked, c.total
         );
         if c.integrated > 0 {
             let _ = writeln!(
@@ -477,7 +477,7 @@ mod tests {
     fn asd_text_shows_coverage_per_section_and_each_recommendation() {
         let text = asd_text(&sample_coverage(), false);
         assert!(
-            text.contains("1 Firmware: 1 of 3 recommendations checked"),
+            text.contains("Firmware: 1 of 3 recommendations checked"),
             "{text}"
         );
         assert!(text.contains("[green  ] Enable Secure Boot"), "{text}");

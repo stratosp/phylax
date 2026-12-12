@@ -23,7 +23,10 @@ impl Check for BpfLsm {
         TITLE
     }
     fn references(&self) -> &'static [Reference] {
-        &[Reference::Ism("ISM-1409")]
+        &[
+            Reference::Ism("ISM-1409"),
+            Reference::AsdHardening("general"),
+        ]
     }
 
     fn run(&self, ctx: &Context) -> CheckResult {

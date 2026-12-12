@@ -272,6 +272,41 @@ reason = "servers only"
     }
 
     #[test]
+    fn every_asd_hardening_reference_names_a_shipped_section() {
+        let mapping = Mapping::shipped();
+        for check in registry() {
+            for reference in check.references() {
+                if let crate::Reference::AsdHardening(id) = reference {
+                    assert!(
+                        mapping.sections.iter().any(|s| s.id == *id),
+                        "{} references unknown section {id}",
+                        check.id()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shipped_mapping_has_the_guides_five_sections_and_integrates_lynis_not_reimplements() {
+        let mapping = Mapping::shipped();
+        assert_eq!(mapping.sections.len(), 5);
+        assert!(
+            mapping
+                .recommendations
+                .iter()
+                .any(|r| r.integrated.as_deref() == Some("lynis"))
+        );
+        assert!(
+            mapping
+                .recommendations
+                .iter()
+                .filter(|r| r.status == Applicability::NotApplicable)
+                .all(|r| r.reason.is_some())
+        );
+    }
+
+    #[test]
     fn coverage_counts_checked_integrated_and_not_applicable() {
         let mapping = Mapping::parse(SAMPLE).unwrap();
         let results = vec![("secure-boot".to_owned(), "green".to_owned())];

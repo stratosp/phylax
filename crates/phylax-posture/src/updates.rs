@@ -32,6 +32,7 @@ impl Check for Updates {
             Reference::Ism("ISM-1695"),
             Reference::Ism("ISM-1696"),
             Reference::EssentialEight(Strategy::PatchOperatingSystems),
+            Reference::AsdHardening("priority-patching"),
         ]
     }
 

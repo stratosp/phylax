@@ -28,7 +28,11 @@ impl Check for Listeners {
         TITLE
     }
     fn references(&self) -> &'static [Reference] {
-        &[Reference::Ism("ISM-0380"), Reference::Ism("ISM-1416")]
+        &[
+            Reference::Ism("ISM-0380"),
+            Reference::Ism("ISM-1416"),
+            Reference::AsdHardening("general"),
+        ]
     }
 
     fn run(&self, ctx: &Context) -> CheckResult {
