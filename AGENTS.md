@@ -120,9 +120,11 @@ One agent should own one crate per task. Changes that cross crates go through
 
 ## Current status
 
-- M0 in progress. Done: workspace skeleton, CI, Secure Boot posture check, `phylax posture`.
-- Remaining M0 work is broken into issues #4–#20; order and dependencies are in tracking
-  issue #21.
+- M0 is complete (exit test passed on CachyOS, #20): config, roots, D-Bus contract, store,
+  posture framework with nine checks (Secure Boot, BPF-LSM, disk encryption, snapshots,
+  network listeners, SSH keys, Flatpak access, companion tools, system updates), `phylaxd`,
+  the `phylax` CLI and the `dist/` packaging. `phylaxd` idles at about 7 MB RSS.
+- `phylaxd` reports protection `off` until M1; nothing blocks or reverts yet.
 - Then M1, the headline feature: the persistence monitor with BPF-LSM blocking (see
   `docs/ARCHITECTURE.md` §1a and §4A, ADR 0003).
 - Product decisions (audience, trust, approvals, first run, accounts, GUI, online
