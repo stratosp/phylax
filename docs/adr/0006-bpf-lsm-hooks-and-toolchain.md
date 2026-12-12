@@ -98,6 +98,8 @@ Consequences for the project:
 1. **MSRV.** `aya` 0.16.0 and `aya-ebpf` 0.3.0 declare `rust-version = "1.98.0"`; the
    workspace says 1.89. Using `aya` in `phylaxd` means raising the workspace
    `rust-version` to 1.98 (Arch ships current stable, which is 1.100 today).
+   **Decided by the owner, 12 December 2026:** raise it to 1.98 in the `bpf-skel` issue, the
+   first one that adds `aya`.
 2. **Nightly only for the kernel side.** `crates/phylax-bpf` is not a workspace member and
    carries its own `rust-toolchain.toml` pinned to a dated nightly; the rest stays on stable.
 3. **Packaging is the hard part.** A PKGBUILD must not download a toolchain during `build()`.
