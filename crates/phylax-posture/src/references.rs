@@ -192,18 +192,91 @@ mod tests {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
         let bytes = std::fs::read(data.join("ism-controls.json")).unwrap();
         let pinned = std::fs::read_to_string(data.join("ism-controls.json.sha256")).unwrap();
-        let actual = Sha256::digest(&bytes)
-            .iter()
-            .fold(String::new(), |mut hex, b| {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{b:02x}");
-                hex
-            });
+        let actual = sha256_hex(&bytes);
         assert_eq!(
             actual,
             pinned.trim(),
             "data/ism-controls.json changed without scripts/vendor-ism-catalogue.py updating the pin"
         );
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |mut hex, b| {
+                let _ = write!(hex, "{b:02x}");
+                hex
+            })
+    }
+
+    #[test]
+    fn the_upstream_catalogue_matches_its_pinned_checksum() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/upstream");
+        let bytes = std::fs::read(dir.join("ISM_catalog.json")).unwrap();
+        let pinned = std::fs::read_to_string(dir.join("ISM_catalog.json.sha256")).unwrap();
+        assert_eq!(
+            sha256_hex(&bytes),
+            pinned.trim(),
+            "data/upstream/ISM_catalog.json was edited; it must be ASD's file byte for byte"
+        );
+    }
+
+    /// Controls of an OSCAL catalogue node, depth first, as (id, revision, statement).
+    fn collect(node: &serde_json::Value, out: &mut Vec<(String, Option<String>, String)>) {
+        for key in ["groups", "controls"] {
+            for child in node[key].as_array().into_iter().flatten() {
+                if key == "controls" && child["class"] == "ISM-control" {
+                    let revision = child["props"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|p| p["name"] == "revision")
+                        .and_then(|p| p["value"].as_str())
+                        .map(str::to_owned);
+                    let statement = child["parts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|p| p["name"] == "statement")
+                        .and_then(|p| p["prose"].as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let id = child["id"].as_str().unwrap().to_uppercase();
+                    out.push((id, revision, statement));
+                }
+                collect(child, out);
+            }
+        }
+    }
+
+    #[test]
+    fn the_embedded_extract_is_exactly_what_the_upstream_catalogue_says() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/upstream");
+        let bytes = std::fs::read(dir.join("ISM_catalog.json")).unwrap();
+        let upstream: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let catalog = &upstream["catalog"];
+
+        let mut expected = Vec::new();
+        collect(catalog, &mut expected);
+        expected.sort();
+
+        let slim: serde_json::Value = serde_json::from_str(CATALOGUE_JSON).unwrap();
+        let actual: Vec<_> = slim["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_owned(),
+                    c["revision"].as_str().map(str::to_owned),
+                    c["statement"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected, "run scripts/vendor-ism-catalogue.py");
+        assert_eq!(slim["catalogue_version"], catalog["metadata"]["version"]);
+        assert_eq!(slim["catalogue_sha256"], sha256_hex(&bytes));
     }
 
     #[test]

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Regenerate crates/phylax-posture/data/ism-controls.json from ASD's OSCAL catalogue.
 
-Usage: scripts/vendor-ism-catalogue.py PATH/TO/ISM_catalog.json
+Usage: scripts/vendor-ism-catalogue.py [PATH/TO/NEW/ISM_catalog.json]
 
-Get the catalogue from https://github.com/AustralianCyberSecurityCentre/ism-oscal (a mirror
-of https://www.cyber.gov.au/ism/oscal). The script keeps only what Phylax uses (control id,
-revision, statement text) and records the upstream version and SHA-256, then writes the
-SHA-256 of its own output to ism-controls.json.sha256, which a test checks. Run it again
-when ASD publishes a new quarterly ISM, review the diff, and commit both files.
+The upstream catalogue is committed unmodified as data/upstream/ISM_catalog.json, with its
+SHA-256 pinned next to it, so anyone can check it against ASD's file
+(https://github.com/AustralianCyberSecurityCentre/ism-oscal mirrors
+https://www.cyber.gov.au/ism/oscal). Without an argument the script reads that file. With a
+path (a new quarterly release) it first copies the new file over it. It then writes the slim
+extract Phylax embeds (control id, revision, statement text) to ism-controls.json and pins
+both files' SHA-256. Tests check both pins and that the extract matches the upstream file.
+After an ISM release: run the script with the new file, review the diff and commit.
 """
 import hashlib
 import json
@@ -29,8 +32,12 @@ def prop(control, name):
     return next((p["value"] for p in control.get("props", []) if p["name"] == name), None)
 
 
-def main(path):
-    raw = Path(path).read_bytes()
+def main(path=None):
+    upstream = DATA / "upstream/ISM_catalog.json"
+    if path:
+        upstream.write_bytes(Path(path).read_bytes())
+    raw = upstream.read_bytes()
+    (DATA / "upstream/ISM_catalog.json.sha256").write_text(hashlib.sha256(raw).hexdigest() + "\n")
     catalog = json.loads(raw)["catalog"]
     out = []
     for c in controls(catalog):
@@ -53,6 +60,6 @@ def main(path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) > 2:
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(sys.argv[1] if len(sys.argv) == 2 else None)
