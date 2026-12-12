@@ -61,7 +61,7 @@ management; Windows or macOS; duplicating OpenSnitch or Lynis.
 
 ## 1a. Design decisions (8 December 2026)
 
-Recorded in ADR 0003 (blocking; hooks and toolchain in ADR 0006) and ADR 0004 (everything else), amended by ADR 0005
+Recorded in ADR 0003 (blocking; hooks and toolchain in ADR 0006; the trust decision in ADR 0007) and ADR 0004 (everything else), amended by ADR 0005
 (decisions from the threat model, `docs/THREAT-MODEL.md`).
 
 | # | Question | Decision |
@@ -87,7 +87,12 @@ Recorded in ADR 0003 (blocking; hooks and toolchain in ADR 0006) and ADR 0004 (e
   refused at once (`EPERM`). On approval, Phylax allows that program for that location and
   the program must retry.
 - **Trust follows the process chain:** a write is trusted only if no process between it and
-  the login session is an untrusted interpreter, an unowned binary or an AUR program.
+  the login session is an untrusted interpreter, an unowned binary or an AUR program. The
+  kernel computes this at exec, stores it on the task and reads it at the write hook, from
+  file identities and never from names or `/proc` (ADR 0007). Interactive shells started
+  by a terminal or login are trusted; scripts run through an interpreter are not.
+  A few system files (`ld.so.preload`, `sudoers`, `pam.d`, `sshd_config*`) are *critical*:
+  only pacman writes them without a prompt.
 - **pacman** transactions are allowed automatically and recorded with the owning package,
   except side effects of a foreign (AUR) package's scriptlets, which are reverted and
   reviewed (ADR 0005).
