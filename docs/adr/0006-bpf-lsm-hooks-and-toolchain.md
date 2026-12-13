@@ -257,3 +257,66 @@ if not. Record the kernel (`uname -r`), `cat /sys/kernel/security/lsm`, and the 
 A first attempt with only `bpf` and `perfmon` failed in `stat`, because root without
 `CAP_DAC_READ_SEARCH` could not enter the owner's 0700 temporary directory; that is a flaw
 in the test, not a finding.
+
+## Addendum (13 December 2026) — results of the two gates in the `bpf-skel` issue
+
+The owner decided the kernel side stays Rust, behind two gates. Both were run before any
+skeleton code was written.
+
+### Gate 1: CO-RE field relocations from Rust — **fails**
+
+Built with the stable-channel check below and with nightly-2026-12-11, `aya-ebpf` 0.3.0,
+`bpf-linker` 0.13.0: an LSM program that reads `file->f_inode->i_ino` through
+`bpf_probe_read_kernel` on `#[repr(C)]` structs. The object's `.BTF.ext` has a CO-RE
+relocation section (`core_relo_len`) of **0 bytes**, with default flags, with `debug = 2`,
+and with `-C link-arg=--btf`. The field offsets are therefore constants written into the
+program, correct for one kernel only (the C program compiled with clang in Appendix A had
+relocation records, which libbpf patched for the running kernel). `rustc` has no
+`preserve_access_index` equivalent (the string is absent from its driver), and
+`aya-ebpf` 0.3.0 has no helper for it. The loader side is not the problem: `aya` applies
+CO-RE records when they exist.
+
+### Gate 2: build with no network during `build()` — **passes, with conditions**
+
+On the stable toolchain (rustc 1.100.1, which ships its own LLVM 23 library, `rust-src`
+component installed):
+
+1. `RUSTC_BOOTSTRAP=1 cargo vendor --versioned-dirs --sync <sysroot>/lib/rustlib/src/rust/library/Cargo.toml vendor`
+   in `prepare()` (network; vendors the crate's dependencies and the standard library's).
+2. `RUSTC_BOOTSTRAP=1 cargo build --release --frozen --offline` with `-Z build-std=core`
+   and target `bpfel-unknown-none` in `.cargo/config.toml` produced a 1.2 KB object.
+3. `bpf-linker` 0.13.0 linked with `--no-default-features --features llvm-23,no-llvm-linking`
+   and `RUSTFLAGS="-C link-arg=<sysroot>/lib/libLLVM.so.* -C link-arg=-Wl,-rpath,<sysroot>/lib"`
+   built in about four minutes.
+
+Conditions: `RUSTC_BOOTSTRAP=1` is an unsupported way to use unstable cargo options on
+stable (Arch uses it for other packages); `bpf-linker` must be available as a build
+dependency, and the build above is from crates.io, so a package or a second build step
+is needed (whether Arch or the AUR already has one is for the owner to check:
+`pacman -Ss bpf-linker`); the LLVM version of `bpf-linker` and `rustc` must match, which
+they do when `bpf-linker` links `rustc`'s own library.
+
+### Options for gate 1 (decision for the owner)
+
+- **A. Rust, with offsets resolved at load time (recommended).** `phylaxd` reads the
+  running kernel's BTF (`/sys/kernel/btf/vmlinux`), looks up the byte offset of each field the
+  program reads (about 30: `file.f_inode`, `inode.i_ino`, `i_generation`, `i_uid`, `i_mode`,
+  `i_nlink`, `i_sb`, ctime and size, `dentry.d_parent`, `d_inode`, `d_name`,
+  `linux_binprm.argc`, `buf`, `file`, `iattr.ia_valid` and so on) and passes them to the
+  program as read-only globals before load (`aya`'s `EbpfLoader::set_global`; verified to
+  exist, not run here because LSM loads fail in the sandbox). It is CO-RE without
+  libbpf's type relocation: field lookup by name only. Costs: `aya`'s `Btf` type does not
+  expose struct members (its accessors are crate-private), so about 200 lines of BTF
+  parsing in safe Rust with tests against a captured BTF fixture; no bitfields; renamed
+  fields (for example `i_ctime` became `i_ctime_sec` and `i_ctime_nsec` in kernel 6.6) need
+  a fallback list. Safe failure: if any field cannot be resolved, blocking is reported as
+  unavailable with the missing field named, and the fallback mode runs; the program never
+  loads with a guessed offset.
+- **B. C kernel side** (proven end to end in Appendix A and C): real CO-RE from `clang`,
+  no `bpf-linker`, no `RUSTC_BOOTSTRAP`; gives up "the kernel side is Rust" (ADR 0003
+  decision 5).
+- **C. Wait** for CO-RE support in `rustc` or `aya-ebpf`; no date.
+
+**Recommendation: A.** It keeps the owner's decision, adds one small, testable module, and
+its failure mode is "fall back and say why", not a wrong read. If audit mode on real
+machines shows resolution is brittle, B is the planned way out.
