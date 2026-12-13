@@ -24,7 +24,8 @@
 #listener_allow = []
 
 [watch]
-# Path globs that adjust the persistence monitor (used from M1).
+# Paths that adjust the persistence monitor (used from M1). Each is an absolute path or
+# ~/..., where * and ? match within one path component and ** matches whole components.
 # Extra paths where untrusted writes are blocked.
 #extra_blocked = []
 # Extra paths where changes raise an alert and can be reverted.

@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Version | 2 |
-| Date | 10 December 2026 |
+| Version | 4 |
+| Date | 13 December 2026 |
 | Covers | Architecture as of `docs/ARCHITECTURE.md` and ADRs 0001–0004, milestones M0–M5 |
 | Method | STRIDE per trust boundary, then per element; attacker capabilities stated first |
 | Next review | M0 exit (see "Keeping it current") |
@@ -79,7 +79,7 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 | T02 | S | **Process-chain spoofing.** `comm` or `argv[0]` faked; parent exits and PID is reused before user space reads `/proc`; program run from `memfd` or a deleted file | Decide trust in the BPF program from kernel data (`exe_file` inode and the ancestors' executables), not from names or `/proc` reads later. An executable with no path on disk, or a deleted one, is untrusted | Designed: ADR 0007 §1–§3 (task state set at exec, file identity with generation; kernel reads verified in `bpf-trust`) |
 | T03 | T | **Interpreter laundering.** Malware runs trusted `bash`, `python` or `perl` with `-c`, stdin or a script in `/tmp`, so every executable in the chain is package-owned | An interpreter is trusted only when its script argument is a package-owned file. `-c`, stdin and non-package scripts make the chain untrusted | Designed: ADR 0007 §4 (shebang identity, `env` carry; interpreters run directly are untrusted) |
 | T04 | T | **Hook gaps.** Persistence written by a path the hooks miss: renaming a parent directory (`mv ~/.config ~/.config.old`, then recreate it), hard links, `truncate`, `chmod`/xattr changes, a symlink planted over a watched directory | Hook rename and unlink of **ancestors** of watched paths. Match on the resolved dentry at hook time. A bypass test suite (one fixture per technique) is an M1 exit criterion | Designed: ADR 0007 §6.1 (technique-to-hook table); bypass suite is the exit test |
-| T05 | T | **Unlisted locations.** Startup paths missing from §4A. Candidates to verify: `~/.local/share/systemd/user`, `~/.bash_profile`, `~/.bash_login`, `~/.zprofile`, `~/.zshenv`, `~/.zlogin`, `~/.xprofile`, `/etc/environment`, `/etc/ld.so.conf`, `/etc/systemd/system-generators`, `/etc/systemd/user-generators`, `/etc/mkinitcpio.conf.d`, boot loader entries, `~/.config/mimeapps.list` | Verify each against systemd, PAM, the shells and Plasma 6, and add it to a tier before M1 tests are written. ARCHITECTURE §8 already lists "full Plasma 6 autostart path list" | **Open** |
+| T05 | T | **Unlisted locations.** Startup paths missing from §4A. Candidates verified in #51 (ARCHITECTURE §4A lists the sources); still unconfirmed and left out: `~/.config/mimeapps.list`, boot loader entries (the ESP mount point varies), and the other paths named in the #51 PR | Verify each against systemd, PAM, the shells and Plasma 6, and add it to a tier. ARCHITECTURE §8 still lists "full Plasma 6 autostart path list" (the paths read by `startplasma` and the autostart KCM are in) | Designed: `phylax-core` `paths.rs`; the unconfirmed paths are the owner's call |
 | T06 | T | **Trust inherited by a swapped binary.** "Always allow this app here" is keyed on a path that the user can write (`~/.local/bin`, an AppImage), so X1 replaces the file and inherits the trust | Key allow rules on path **and** BLAKE3 hash **and** owner. A changed hash prompts again | Designed: ADR 0007 §5 (identity plus ctime in the kernel, BLAKE3 in user space) |
 | T07 | D | **Bad block stops updates or login** (A4) | pacman auto-allow; blocked tier scoped to listed paths; `phylax unblock-all` (admin); documented recovery from a TTY or rescue shell | Planned (M1) |
 | T08 | D, E | **What happens when `phylaxd` dies** (crash, OOM at `MemoryMax=64M`, `systemctl stop`). If the programs stay loaded, nothing can approve writes; if they unload, protection lapses | Choose deliberately and test it. Fail open: programs are not pinned and detach with the daemon; `phylax-notify` alerts at once, systemd restarts the daemon, posture is red until blocking is back | Planned (M1): ADR 0005 |
@@ -182,6 +182,7 @@ Decided on 10 December 2026 and recorded in ADR 0005.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 13 December 2026 | 4 | T05 moved to Designed: watched-path tables in `phylax-core` (#51), T05 candidates verified or listed as unconfirmed |
 | 12 December 2026 | 3 | ADR 0007: T01 to T04 and T06 moved to Designed; T36 to T38 added (T37 and T38 open); T05 still open |
 | 10 December 2026 | 2 | Owner decisions D1–D4 recorded (ADR 0005); T01, T08, T10 and T30 moved from Open to Planned |
 | 10 December 2026 | 1 | First version, drafted before M1 blocking work |

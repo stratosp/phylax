@@ -83,8 +83,13 @@ pub struct ListenerAllow {
     pub process: String,
 }
 
-/// `[watch]` section: path globs that adjust the persistence monitor. Parsed now, used
-/// from M1.
+/// `[watch]` section: paths and globs that adjust the persistence monitor.
+///
+/// Each entry is an absolute path or `~/...` (expanded for root and every ordinary user). `*`
+/// and `?` match within one path component and `**` as a whole component matches any number of
+/// them; character classes and braces are not supported. A pattern covers what it matches and
+/// everything below it. Unusable entries are ignored and reported by the daemon, never applied
+/// loosely. See `phylax_core::paths`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Watch {
