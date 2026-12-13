@@ -39,6 +39,29 @@ jobs:
         env:
           PHYLAX_REQUIRE_BUS: "1"
 
+  unsafe:
+    name: unsafe policy (only crates/phylax-bpf, always with a SAFETY comment)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-unsafe.sh
+
+  bpf:
+    name: BPF object (kernel side) in Arch Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Built in Arch, like the package, so rustc, rust-src and bpf-linker are the versions
+      # users get; their LLVM versions must match. The image is not pinned for the same
+      # reason as in the `package` job.
+      - name: Build the object, offline after the vendor step, and check it
+        run: docker run --rm -v "$PWD:/src:ro" archlinux:latest bash /src/dist/ci/bpf.sh
+
   deny:
     name: licences and advisories
     runs-on: ubuntu-latest
@@ -47,6 +70,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # crates/phylax-bpf is not a workspace member, so it has its own lock file to check.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: crates/phylax-bpf/Cargo.toml
 
   secrets:
     name: secret scanning

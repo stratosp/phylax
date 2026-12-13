@@ -119,7 +119,7 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 
 | ID | STRIDE | Threat | Mitigation | Status |
 | --- | --- | --- | --- | --- |
-| T22 | E, D | **Parser bugs in root code.** Unit files, `.desktop` files and shell profiles are attacker-written and parsed by `phylaxd` | Safe Rust only; size limits before parsing; fuzz each root-side parser (`cargo fuzz`) before the M1 release | Planned (M1) |
+| T22 | E, D | **Parser bugs in root code.** Unit files, `.desktop` files and shell profiles are attacker-written and parsed by `phylaxd` | Safe Rust only; size limits before parsing; fuzz each root-side parser (`cargo fuzz`) before the M1 release. The kernel-BTF reader (`bins/phylaxd/src/bpf/btf.rs`, #65) is a root-side parser of a kernel-written file: bounds-checked, size-capped, no panics on malformed input, with tests for that; it joins the fuzz targets (#82) | Planned (M1) |
 | T23 | E | **Scanner exploits.** A crafted file exploits `clamscan` or YARA-X while running as root | Scans run in a separate sandboxed process (unprivileged dynamic user, no network, read-only, file passed as a descriptor); results only flag | Planned (M3) |
 | T24 | D | **Quarantine breaks the system.** A false positive quarantines a needed file | Never quarantine package-owned files automatically; quarantine needs a user action; restore keeps owner, mode and path | Planned (M3) |
 

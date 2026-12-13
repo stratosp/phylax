@@ -320,3 +320,24 @@ they do when `bpf-linker` links `rustc`'s own library.
 **Recommendation: A.** It keeps the owner's decision, adds one small, testable module, and
 its failure mode is "fall back and say why", not a wrong read. If audit mode on real
 machines shows resolution is brittle, B is the planned way out.
+
+### Decision (13 December 2026)
+
+The owner chose **A**. Implemented in issue #65: `crates/phylax-bpf/src/main.rs` declares
+`OFF_*` globals; `bins/phylaxd/src/bpf/btf.rs` reads the kernel BTF and finds member offsets
+(about 300 lines with tests, including malformed-input tests); `offsets.rs` holds the field
+table and a test that it matches the globals the kernel side declares; `loader.rs` writes them
+with `EbpfLoader::override_global` (`set_global` is deprecated in aya 0.16) before load. The
+parser refuses an ambiguous struct name, a bit-field, a bad file and a type loop, and names the
+field it could not resolve. On the 6.18 BTF it resolves `file.f_inode` = 32 and `inode.i_ino` =
+64, the values ADR 0007's appendix recorded.
+
+`bpf-linker` is in Arch's `extra` repository (0.11.0-2) and in CachyOS's `cachyos-extra-v3`
+(0.11.0-2.1), so the PKGBUILD takes it as a makedepend and no `cargo install` is needed. Gate 2
+was run with 0.13.0; the Arch package is older. The `bpf` CI job builds in an Arch container
+with the packaged `rust`, `rust-src` and `bpf-linker`, so a version or LLVM mismatch shows up
+there and not on a user's machine.
+
+Not verified in the agent's sandbox: that the program passes the verifier and counts opens.
+LSM loads fail there before the verifier runs (Appendix A), so the smoke test skips; the owner
+runs it on real hardware (`crates/phylax-bpf/README.md`).

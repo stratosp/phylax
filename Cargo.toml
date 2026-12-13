@@ -1,11 +1,13 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "bins/*"]
+# phylax-bpf builds for the BPF target with -Z build-std, so host builds never see it.
+exclude = ["crates/phylax-bpf"]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/stratosp/phylax"
 authors = ["Stratos"]
