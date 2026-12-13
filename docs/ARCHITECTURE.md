@@ -100,6 +100,8 @@ Recorded in ADR 0003 (blocking; hooks and toolchain in ADR 0006; the trust decis
   other programs, so their writes are judged on content: trusted only if the new entry
   points at a package-owned file (ADR 0005).
 - **Silence is safe:** unanswered prompts leave the write blocked.
+- **Observe first:** a new install runs seven days in audit mode (nothing refused, would-be
+  refusals counted), then offers to turn blocking on (ADR 0007).
 - **Fails open:** the programs are not pinned, so they detach if `phylaxd` stops;
   `phylax-notify` alerts at once, systemd restarts the daemon and posture is red until
   blocking is back (ADR 0005).

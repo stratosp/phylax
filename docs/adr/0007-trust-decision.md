@@ -217,6 +217,13 @@ Tracing the D-Bus requester is deferred after M1 as ADR 0005 says.
   two cannot drift. Task storage is written from user space through a pidfd.
 - **Audit mode** records what would be refused without refusing. It is how rollout is
   measured (false positives) and is a documented operating mode.
+- **New installs start in audit mode for seven days** (`[protection] initial_audit_days = 7`).
+  Posture shows amber ("observing, not blocking yet") and `phylax status` says `audit`. At the
+  end, `phylax-notify` offers "Turn on blocking" with the count and a short list of what
+  would have been refused; it never switches on by itself, because a silent change from
+  "nothing is blocked" to "things are blocked" is the worst first surprise. An administrator
+  can enable blocking earlier (`phylax protect enable`), or set the days to 0. Upgrades from
+  a version without blocking behave like new installs.
 - **pacman:** a task with `PACMAN` is an exec of `pacman` by a **trusted** chain; the flag is
   inherited by every descendant whatever they exec. While `txn.open` (set by `phylaxd` after
   the T09 checks) and before `txn.expires_ns`, writes by `PACMAN` tasks are allowed and
@@ -259,7 +266,10 @@ The tiers differ only in the unknown case: the alert tier is never decided in th
 
 ## Status
 
-Proposed. The owner accepts by merging.
+Proposed. The owner accepted all six points at issue (shells, interpreter scripts, fail
+closed with audit-first start-up, critical paths, two-stage brokers, T37 and T38 left open)
+on 13 December 2026, with the audit-only first week added; the owner makes it final by
+merging.
 
 ## 9. To verify in the issues that implement this
 
