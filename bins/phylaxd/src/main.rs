@@ -4,6 +4,7 @@
 //!
 //! Milestone: M0. The persistence monitor, baseline and events arrive with M1.
 
+mod bpf;
 mod cli;
 mod engine;
 mod service;

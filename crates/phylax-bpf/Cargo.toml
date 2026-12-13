@@ -1,0 +1,43 @@
+[package]
+name = "phylax-bpf"
+description = "Phylax kernel-side BPF-LSM programs (built for the BPF target, not a workspace member)"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/stratosp/phylax"
+authors = ["Stratos"]
+publish = false
+
+# Not part of the root workspace (AGENTS.md): it builds for `bpfel-unknown-none` with
+# `-Z build-std`, which the host crates must never see. The empty table makes this crate its
+# own workspace root, with its own Cargo.lock.
+[workspace]
+
+[dependencies]
+aya-ebpf = "=0.3.0"
+
+[[bin]]
+name = "phylax-bpf"
+path = "src/main.rs"
+
+# The BPF verifier rejects what unwinding and bounds checks produce; keep the object small.
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = 2
+
+[lints.rust]
+# missing_docs is off: this is a binary with no public API, and the lsm macro emits an
+# undocumented wrapper that an item-level allow cannot reach.
+unsafe_op_in_unsafe_fn = "deny"
+# The one place in the repository where `unsafe` is allowed (ADR 0003, AGENTS.md rule 4).
+# Every block needs a `// SAFETY:` comment: clippy's undocumented_unsafe_blocks below and
+# scripts/check-unsafe.sh (which also covers unsafe attributes and impls) enforce it in CI.
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
