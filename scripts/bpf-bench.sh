@@ -23,7 +23,7 @@ build() {
         || CARGO_TARGET_DIR="$work/target" cargo build --workspace --quiet
     t1=$(date +%s.%N)
     rm -rf "$work/target"
-    echo "$t1 - $t0" | bc -l
+    awk -v a="$t1" -v b="$t0" 'BEGIN {printf "%.3f\n", a - b}'
 }
 
 median() { sort -n | awk '{a[NR]=$1} END {print (NR%2) ? a[(NR+1)/2] : (a[NR/2]+a[NR/2+1])/2}'; }
@@ -44,4 +44,4 @@ touch "$work/stop"
 wait "$holder"; holder=
 
 echo "baseline ${base}s, with hooks ${hooked}s"
-echo "overhead: $(echo "($hooked - $base) / $base * 100" | bc -l | xargs printf '%.2f')% (budget 2%)"
+awk -v a="$hooked" -v b="$base" 'BEGIN {printf "overhead: %.2f%% (budget 2%%)\n", (a - b) / b * 100}'
