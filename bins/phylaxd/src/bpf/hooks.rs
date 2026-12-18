@@ -356,6 +356,18 @@ mod tests {
             self.root.join(rel)
         }
 
+        /// Asserts `r` failed with EPERM, without looking for an event: the kernel sends one
+        /// event a second per (program, location, hook), so a repeat attempt may have none.
+        fn eperm<T: std::fmt::Debug>(r: std::io::Result<T>) {
+            let err = r.expect_err("the operation must be refused");
+            assert_eq!(err.raw_os_error(), Some(phylax_bpf_abi::EPERM), "{err}");
+        }
+
+        /// Waits out the event rate limit, so the next refusal of the same kind reports again.
+        fn next_window() {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+
         /// Asserts `r` was refused with EPERM and returns the matching event.
         fn refused<T: std::fmt::Debug>(&mut self, r: std::io::Result<T>, hook: u8) -> Event {
             let err = r.expect_err("the operation must be refused");
@@ -420,11 +432,14 @@ mod tests {
         with_fixture(|f| {
             let r = fs::rename(f.p("f/outside"), f.p("w/in"));
             f.refused(r, hook::INODE_RENAME);
+            Fixture::next_window();
             let r = fs::rename(f.p("w/existing"), f.p("u/out"));
             f.refused(r, hook::INODE_RENAME);
+            Fixture::next_window();
             let r = fs::rename(f.p("f/outside"), f.p("f/watched"));
             f.refused(r, hook::INODE_RENAME);
             // Moving the ancestor of a watched directory moves the watch out from under us.
+            Fixture::next_window();
             let r = fs::rename(f.p("a"), f.p("u/a"));
             f.refused(r, hook::INODE_RENAME);
         });
@@ -477,8 +492,9 @@ mod tests {
     #[test]
     fn a_single_use_approval_lets_exactly_one_write_through() {
         with_fixture(|f| {
-            let r = fs::write(f.p("w/one"), b"x");
-            let e = f.refused(r, hook::INODE_CREATE);
+            // One operation: `fs::write` would be a create and then an open, two approvals.
+            let r = fs::create_dir(f.p("w/one"));
+            let e = f.refused(r, hook::INODE_MKDIR);
             let key = Fixture::key(&e, W_DIR);
             let rule = AllowVal {
                 uid: 0,
@@ -487,7 +503,7 @@ mod tests {
             };
             f.hooks.allow(key, rule).unwrap();
             assert!(f.hooks.has_allow(key));
-            fs::write(f.p("w/one"), b"x").unwrap();
+            fs::create_dir(f.p("w/one")).unwrap();
             assert!(!f.hooks.has_allow(key), "single-use rule must be consumed");
             let allowed: Vec<_> = f.hooks.drain_events();
             assert!(
@@ -495,8 +511,7 @@ mod tests {
                     .iter()
                     .any(|e| e.verdict == verdict::ALLOWED_BY_RULE)
             );
-            let r = fs::write(f.p("w/two"), b"x");
-            f.refused(r, hook::INODE_CREATE);
+            Fixture::eperm(fs::create_dir(f.p("w/two")));
         });
     }
 
@@ -513,8 +528,7 @@ mod tests {
 
             // Wrong watch id.
             f.hooks.allow(Fixture::key(&e, W_FILE), forever).unwrap();
-            let r = fs::write(f.p("w/n"), b"x");
-            f.refused(r, hook::INODE_CREATE);
+            Fixture::eperm(fs::write(f.p("w/n"), b"x"));
 
             // Wrong user.
             let other = AllowVal {
@@ -522,8 +536,7 @@ mod tests {
                 ..forever
             };
             f.hooks.allow(Fixture::key(&e, W_DIR), other).unwrap();
-            let r = fs::write(f.p("w/n"), b"x");
-            f.refused(r, hook::INODE_CREATE);
+            Fixture::eperm(fs::write(f.p("w/n"), b"x"));
 
             // Already expired (monotonic clock, 1 ns after boot).
             let expired = AllowVal {
@@ -531,8 +544,7 @@ mod tests {
                 ..forever
             };
             f.hooks.allow(Fixture::key(&e, W_DIR), expired).unwrap();
-            let r = fs::write(f.p("w/n"), b"x");
-            f.refused(r, hook::INODE_CREATE);
+            Fixture::eperm(fs::write(f.p("w/n"), b"x"));
 
             // Unlimited and current: every write passes and the rule stays.
             f.hooks.allow(Fixture::key(&e, W_DIR), forever).unwrap();
