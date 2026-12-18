@@ -16,6 +16,9 @@ publish = false
 
 [dependencies]
 aya-ebpf = "=0.3.0"
+# The byte layouts shared with phylaxd. It is a member of the root workspace, so it is read
+# from there by path; it has no dependencies of its own.
+phylax-bpf-abi = { path = "../phylax-bpf-abi" }
 
 [[bin]]
 name = "phylax-bpf"

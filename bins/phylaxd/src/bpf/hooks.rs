@@ -1,0 +1,615 @@
+//! The file-operation hooks: loading the object, attaching it and talking to its maps.
+//!
+//! [`load`] resolves the kernel struct offsets from BTF, loads the object, attaches every hook
+//! in `phylax_bpf_abi::hook::ALL` (skipping, and recording, the optional ones the kernel does
+//! not have), and returns a [`Hooks`] that owns the maps. It uses only safe `aya` calls
+//! (AGENTS.md rule 4); map entries are exchanged as the fixed byte arrays that
+//! `phylax-bpf-abi` defines.
+//!
+//! Threat T08: the programs detach when the [`Hooks`] value is dropped or the process exits.
+//! That is deliberate (fail open). The mode starts at `OFF`, so a freshly loaded object allows
+//! everything until the owner of the value calls [`Hooks::set_mode`].
+
+use std::fmt;
+use std::path::Path;
+
+use aya::maps::{Array, HashMap, MapData, PerCpuArray, RingBuf};
+use aya::programs::Lsm;
+use aya::{Btf as AyaBtf, Ebpf, EbpfLoader};
+use phylax_bpf_abi::{
+    AllowKey, AllowVal, CFG_MODE, Event, MissingKey, WatchKey, WatchVal, hook, name_hash,
+};
+
+use super::btf::{Btf, BtfError};
+use super::offsets::{FIELDS, ResolveError, resolve};
+
+/// Why the programs could not be loaded or attached. Messages name paths, fields and kernel
+/// error codes only, never file contents.
+#[derive(Debug)]
+pub enum LoadError {
+    /// A file could not be read.
+    Read(std::io::Error),
+    /// The kernel's BTF could not be parsed.
+    Btf(BtfError),
+    /// A kernel struct offset was not found; blocking is unavailable on this kernel.
+    Offset(ResolveError),
+    /// `aya` or the kernel refused to load, attach or use something. For a program the text
+    /// includes the verifier's log.
+    Aya(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(e) => write!(f, "cannot read file: {e}"),
+            Self::Btf(e) => e.fmt(f),
+            Self::Offset(e) => e.fmt(f),
+            Self::Aya(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+fn aya_err(e: &dyn fmt::Display) -> LoadError {
+    LoadError::Aya(e.to_string())
+}
+
+/// A loaded object with its hooks attached, and the maps to steer it.
+pub struct Hooks {
+    /// Keeps the programs (and so their attachments) alive.
+    _ebpf: Ebpf,
+    /// Hooks that were attached.
+    pub attached: Vec<&'static str>,
+    /// Optional hooks the kernel does not have, with the reason.
+    pub skipped: Vec<(&'static str, String)>,
+    config: Array<MapData, u32>,
+    watch: HashMap<MapData, [u8; WatchKey::SIZE], [u8; WatchVal::SIZE]>,
+    watch_devs: HashMap<MapData, u32, u8>,
+    missing: HashMap<MapData, [u8; MissingKey::SIZE], [u8; WatchVal::SIZE]>,
+    allow: HashMap<MapData, [u8; AllowKey::SIZE], [u8; AllowVal::SIZE]>,
+    events: RingBuf<MapData>,
+    counters: PerCpuArray<MapData, u64>,
+}
+
+/// Loads `object`, resolving offsets from the BTF at `kernel_btf`, and attaches the hooks.
+///
+/// # Errors
+/// [`LoadError`] naming the first step that failed. If an offset cannot be resolved nothing is
+/// loaded; if a required hook cannot be loaded or attached, the error carries the verifier log.
+pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
+    let btf =
+        Btf::parse(std::fs::read(kernel_btf).map_err(LoadError::Read)?).map_err(LoadError::Btf)?;
+    let offsets = resolve(&btf, FIELDS).map_err(LoadError::Offset)?;
+    drop(btf);
+
+    let mut loader = EbpfLoader::new();
+    for (global, offset) in &offsets {
+        loader.override_global(global, offset, true);
+    }
+    let mut ebpf = loader.load_file(object).map_err(|e| aya_err(&e))?;
+    let kernel = AyaBtf::from_sys_fs().map_err(|e| aya_err(&e))?;
+
+    let mut attached = Vec::new();
+    let mut skipped = Vec::new();
+    for &(_, name, required) in hook::ALL {
+        let outcome = (|| -> Result<(), String> {
+            let program: &mut Lsm = ebpf
+                .program_mut(name)
+                .ok_or_else(|| "the object has no such program".to_owned())?
+                .try_into()
+                .map_err(|e| format!("{e}"))?;
+            // Debug, not Display: the verifier log is only in the Debug form.
+            program.load(name, &kernel).map_err(|e| format!("{e:?}"))?;
+            program.attach().map_err(|e| format!("{e:?}"))?;
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => attached.push(name),
+            Err(why) if required => return Err(LoadError::Aya(format!("hook {name}: {why}"))),
+            Err(why) => skipped.push((name, why.lines().next().unwrap_or("").to_owned())),
+        }
+    }
+
+    let mut take = |name: &str| {
+        ebpf.take_map(name)
+            .ok_or_else(|| LoadError::Aya(format!("object has no map {name}")))
+    };
+    let config = Array::try_from(take("CONFIG")?).map_err(|e| aya_err(&e))?;
+    let watch = HashMap::try_from(take("WATCH")?).map_err(|e| aya_err(&e))?;
+    let watch_devs = HashMap::try_from(take("WATCH_DEVS")?).map_err(|e| aya_err(&e))?;
+    let missing = HashMap::try_from(take("MISSING")?).map_err(|e| aya_err(&e))?;
+    let allow = HashMap::try_from(take("ALLOW")?).map_err(|e| aya_err(&e))?;
+    let events = RingBuf::try_from(take("EVENTS")?).map_err(|e| aya_err(&e))?;
+    let counters = PerCpuArray::try_from(take("COUNTERS")?).map_err(|e| aya_err(&e))?;
+    Ok(Hooks {
+        _ebpf: ebpf,
+        attached,
+        skipped,
+        config,
+        watch,
+        watch_devs,
+        missing,
+        allow,
+        events,
+        counters,
+    })
+}
+
+impl Hooks {
+    /// Sets the protection mode (`phylax_bpf_abi::mode`).
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn set_mode(&mut self, mode: u32) -> Result<(), LoadError> {
+        self.config.set(CFG_MODE, &mode, 0).map_err(|e| aya_err(&e))
+    }
+
+    /// Watches the file or directory with this identity (`dev` in the kernel's encoding, see
+    /// `phylax_bpf_abi::kernel_dev`).
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if a map cannot be written.
+    pub fn watch(&mut self, dev: u32, ino: u64, val: WatchVal) -> Result<(), LoadError> {
+        self.watch
+            .insert(&WatchKey::new(dev, ino).to_bytes(), &val.to_bytes(), 0)
+            .map_err(|e| aya_err(&e))?;
+        self.watch_devs
+            .insert(&dev, &1u8, 0)
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Watches a name that does not exist yet inside the directory `(dev, ino)`.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn watch_missing(
+        &mut self,
+        dev: u32,
+        ino: u64,
+        name: &[u8],
+        val: WatchVal,
+    ) -> Result<(), LoadError> {
+        let key = MissingKey::new(dev, ino, name_hash(name));
+        self.missing
+            .insert(&key.to_bytes(), &val.to_bytes(), 0)
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Adds an approval.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn allow(&mut self, key: AllowKey, val: AllowVal) -> Result<(), LoadError> {
+        self.allow
+            .insert(&key.to_bytes(), &val.to_bytes(), 0)
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Whether an approval is still in the map (single-use rules are deleted when used).
+    #[must_use]
+    pub fn has_allow(&self, key: AllowKey) -> bool {
+        self.allow.get(&key.to_bytes(), 0).is_ok()
+    }
+
+    /// Every event waiting in the ring buffer, oldest first.
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        while let Some(item) = self.events.next() {
+            if let Some(event) = Event::from_bytes(&item) {
+                out.push(event);
+            }
+        }
+        out
+    }
+
+    /// A counter slot (`COUNT_*` in the kernel crate: 0 dropped events, 1 rate-limited events,
+    /// 2 operations judged), summed over CPUs.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be read.
+    pub fn counter(&self, slot: u32) -> Result<u64, LoadError> {
+        let per_cpu = self.counters.get(&slot, 0).map_err(|e| aya_err(&e))?;
+        Ok(per_cpu.iter().sum())
+    }
+}
+
+/// Counter slot: events lost because the ring buffer was full.
+pub const COUNT_DROPPED: u32 = 0;
+/// Counter slot: events skipped by the one-a-second limit.
+pub const COUNT_SUPPRESSED: u32 = 1;
+/// Counter slot: operations that reached the decision.
+pub const COUNT_JUDGED: u32 = 2;
+
+#[cfg(test)]
+mod tests {
+    //! Privileged tests: they load the real object into the kernel, so they need root, the `bpf`
+    //! LSM and a built object (`crates/phylax-bpf/build.sh`). Without those they skip, unless
+    //! `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure. They deliberately read the host's
+    //! `/sys` and use a temporary directory as the watched tree (AGENTS.md rule 7 exception).
+    use super::*;
+    use phylax_bpf_abi::{UNLIMITED_USES, kernel_dev, kind, mode, tier, verdict};
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    /// One object in the kernel at a time: the tests share the maps' name space.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    const BTF: &str = "/sys/kernel/btf/vmlinux";
+
+    fn object_path() -> PathBuf {
+        std::env::var_os("PHYLAX_BPF_OBJECT").map_or_else(
+            || {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../crates/phylax-bpf/target/bpfel-unknown-none/release/phylax-bpf")
+            },
+            PathBuf::from,
+        )
+    }
+
+    fn skip_reason() -> Option<String> {
+        if !Path::new(BTF).exists() {
+            return Some("no kernel BTF".into());
+        }
+        let lsm = fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
+        if !lsm.split(',').any(|m| m == "bpf") {
+            return Some("the bpf LSM is not active".into());
+        }
+        if fs::metadata("/proc/self").map(|m| m.uid()).ok() != Some(0) {
+            return Some("not root".into());
+        }
+        if !object_path().exists() {
+            return Some(format!("object {} not built", object_path().display()));
+        }
+        None
+    }
+
+    /// Runs `body` with a loaded object and a fixture tree, or skips.
+    fn with_fixture(body: impl FnOnce(&mut Fixture)) {
+        let _guard = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(why) = skip_reason() {
+            assert!(
+                std::env::var_os("PHYLAX_REQUIRE_BPF").is_none(),
+                "PHYLAX_REQUIRE_BPF is set but: {why}"
+            );
+            eprintln!("skipping: {why}");
+            return;
+        }
+        let mut fixture = Fixture::new();
+        body(&mut fixture);
+    }
+
+    /// Watched ids.
+    const W_DIR: u32 = 1;
+    const W_FILE: u32 = 2;
+    const W_ANC: u32 = 3;
+    const W_MISSING: u32 = 4;
+
+    struct Fixture {
+        hooks: Hooks,
+        root: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Open the gate before removing the tree, whatever the test did.
+            let _ = self.hooks.set_mode(mode::OFF);
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn ident(path: &Path) -> (u32, u64) {
+        let m = fs::metadata(path).expect("fixture path exists");
+        (kernel_dev(m.dev()), m.ino())
+    }
+
+    fn val(id: u32, kind: u8) -> WatchVal {
+        WatchVal {
+            id,
+            tier: tier::BLOCKED,
+            kind,
+            flags: 0,
+            pad: 0,
+        }
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::var_os("PHYLAX_TEST_DIR")
+                .map_or_else(std::env::temp_dir, PathBuf::from)
+                .join(format!("phylax-hooks-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            for d in ["w/sub", "f", "a", "u"] {
+                fs::create_dir_all(root.join(d)).unwrap();
+            }
+            for f in [
+                "w/existing",
+                "f/watched",
+                "f/outside",
+                "f/outside2",
+                "u/free",
+            ] {
+                fs::write(root.join(f), b"inert").unwrap();
+            }
+            let mut hooks = load(&object_path(), Path::new(BTF)).unwrap_or_else(|e| {
+                panic!("load failed:\n{e}");
+            });
+            let (d, i) = ident(&root.join("w"));
+            hooks.watch(d, i, val(W_DIR, kind::DIR)).unwrap();
+            let (d, i) = ident(&root.join("f/watched"));
+            hooks.watch(d, i, val(W_FILE, kind::FILE)).unwrap();
+            let (d, i) = ident(&root.join("a"));
+            hooks.watch(d, i, val(W_ANC, kind::ANCESTOR)).unwrap();
+            hooks
+                .watch_missing(d, i, b"child", val(W_MISSING, kind::FILE))
+                .unwrap();
+            hooks.set_mode(mode::ENFORCE).unwrap();
+            hooks.drain_events();
+            Self { hooks, root }
+        }
+
+        fn p(&self, rel: &str) -> PathBuf {
+            self.root.join(rel)
+        }
+
+        /// Asserts `r` was refused with EPERM and returns the matching event.
+        fn refused<T: std::fmt::Debug>(&mut self, r: std::io::Result<T>, hook: u8) -> Event {
+            let err = r.expect_err("the operation must be refused");
+            assert_eq!(err.raw_os_error(), Some(phylax_bpf_abi::EPERM), "{err}");
+            let events = self.hooks.drain_events();
+            let e = events
+                .into_iter()
+                .find(|e| e.hook == hook && e.verdict == verdict::REFUSED)
+                .unwrap_or_else(|| panic!("no REFUSED event for hook {hook}"));
+            assert_eq!(e.tgid, std::process::id());
+            e
+        }
+
+        fn judged(&self) -> u64 {
+            self.hooks.counter(COUNT_JUDGED).unwrap()
+        }
+
+        /// The key that approves the program in `event` at watch `id`.
+        fn key(event: &Event, id: u32) -> AllowKey {
+            AllowKey::new(event.culprit, id)
+        }
+    }
+
+    #[test]
+    fn creating_inside_a_watched_directory_is_refused() {
+        with_fixture(|f| {
+            let r = fs::write(f.p("w/new"), b"x");
+            let e = f.refused(r, hook::INODE_CREATE);
+            assert_eq!(e.watch_id, W_DIR);
+            assert_eq!(e.name_bytes(), b"new");
+            assert!(!f.p("w/new").exists());
+            let r = fs::create_dir(f.p("w/dir"));
+            f.refused(r, hook::INODE_MKDIR);
+            let r = symlink("target", f.p("w/link"));
+            f.refused(r, hook::INODE_SYMLINK);
+            let r = fs::hard_link(f.p("f/outside"), f.p("w/hl"));
+            f.refused(r, hook::INODE_LINK);
+        });
+    }
+
+    #[test]
+    fn changing_an_existing_watched_entry_is_refused() {
+        with_fixture(|f| {
+            let r = fs::remove_file(f.p("w/existing"));
+            f.refused(r, hook::INODE_UNLINK);
+            let r = fs::remove_dir(f.p("w/sub"));
+            f.refused(r, hook::INODE_RMDIR);
+            let r = fs::set_permissions(f.p("w/existing"), fs::Permissions::from_mode(0o777));
+            f.refused(r, hook::INODE_SETATTR);
+            let r = fs::OpenOptions::new().append(true).open(f.p("w/existing"));
+            f.refused(r, hook::FILE_OPEN);
+            let r = fs::OpenOptions::new().append(true).open(f.p("f/watched"));
+            let e = f.refused(r, hook::FILE_OPEN);
+            assert_eq!(e.watch_id, W_FILE);
+            assert!(f.p("w/existing").exists());
+            assert_eq!(fs::read(f.p("w/existing")).unwrap(), b"inert");
+        });
+    }
+
+    #[test]
+    fn renames_into_out_of_and_over_the_watched_set_are_refused() {
+        with_fixture(|f| {
+            let r = fs::rename(f.p("f/outside"), f.p("w/in"));
+            f.refused(r, hook::INODE_RENAME);
+            let r = fs::rename(f.p("w/existing"), f.p("u/out"));
+            f.refused(r, hook::INODE_RENAME);
+            let r = fs::rename(f.p("f/outside"), f.p("f/watched"));
+            f.refused(r, hook::INODE_RENAME);
+            // Moving the ancestor of a watched directory moves the watch out from under us.
+            let r = fs::rename(f.p("a"), f.p("u/a"));
+            f.refused(r, hook::INODE_RENAME);
+        });
+    }
+
+    #[test]
+    fn a_name_that_does_not_exist_yet_is_watched_by_its_hash() {
+        with_fixture(|f| {
+            let r = fs::write(f.p("a/child"), b"x");
+            let e = f.refused(r, hook::INODE_CREATE);
+            assert_eq!(e.watch_id, W_MISSING);
+            // A sibling in the same ancestor is not watched.
+            fs::write(f.p("a/other"), b"x").unwrap();
+            assert_eq!(f.hooks.drain_events().len(), 0);
+        });
+    }
+
+    #[test]
+    fn a_writable_descriptor_opened_before_the_watch_is_stopped_at_write_time() {
+        with_fixture(|f| {
+            f.hooks.set_mode(mode::OFF).unwrap();
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .open(f.p("f/watched"))
+                .unwrap();
+            f.hooks.set_mode(mode::ENFORCE).unwrap();
+            let r = file.set_len(0);
+            f.refused(r, hook::FILE_TRUNCATE);
+            assert_eq!(fs::read(f.p("f/watched")).unwrap(), b"inert");
+        });
+    }
+
+    #[test]
+    fn operations_outside_the_watched_set_are_untouched() {
+        with_fixture(|f| {
+            let before = f.judged();
+            fs::write(f.p("u/new"), b"x").unwrap();
+            fs::write(f.p("u/free"), b"y").unwrap();
+            fs::rename(f.p("u/new"), f.p("u/moved")).unwrap();
+            fs::remove_file(f.p("u/moved")).unwrap();
+            fs::create_dir(f.p("u/d")).unwrap();
+            // Reading a watched file is fine, and so is a write to another file in `f/`.
+            assert_eq!(fs::read(f.p("f/watched")).unwrap(), b"inert");
+            fs::write(f.p("f/outside"), b"z").unwrap();
+            assert_eq!(f.hooks.drain_events().len(), 0);
+            assert_eq!(f.judged(), before);
+        });
+    }
+
+    #[test]
+    fn a_single_use_approval_lets_exactly_one_write_through() {
+        with_fixture(|f| {
+            let r = fs::write(f.p("w/one"), b"x");
+            let e = f.refused(r, hook::INODE_CREATE);
+            let key = Fixture::key(&e, W_DIR);
+            let rule = AllowVal {
+                uid: 0,
+                uses_left: phylax_bpf_abi::SINGLE_USE,
+                expires_ns: 0,
+            };
+            f.hooks.allow(key, rule).unwrap();
+            assert!(f.hooks.has_allow(key));
+            fs::write(f.p("w/one"), b"x").unwrap();
+            assert!(!f.hooks.has_allow(key), "single-use rule must be consumed");
+            let allowed: Vec<_> = f.hooks.drain_events();
+            assert!(
+                allowed
+                    .iter()
+                    .any(|e| e.verdict == verdict::ALLOWED_BY_RULE)
+            );
+            let r = fs::write(f.p("w/two"), b"x");
+            f.refused(r, hook::INODE_CREATE);
+        });
+    }
+
+    #[test]
+    fn an_approval_is_bound_to_its_watch_user_and_lifetime() {
+        with_fixture(|f| {
+            let r = fs::write(f.p("w/n"), b"x");
+            let e = f.refused(r, hook::INODE_CREATE);
+            let forever = AllowVal {
+                uid: 0,
+                uses_left: UNLIMITED_USES,
+                expires_ns: 0,
+            };
+
+            // Wrong watch id.
+            f.hooks.allow(Fixture::key(&e, W_FILE), forever).unwrap();
+            let r = fs::write(f.p("w/n"), b"x");
+            f.refused(r, hook::INODE_CREATE);
+
+            // Wrong user.
+            let other = AllowVal {
+                uid: 4_242,
+                ..forever
+            };
+            f.hooks.allow(Fixture::key(&e, W_DIR), other).unwrap();
+            let r = fs::write(f.p("w/n"), b"x");
+            f.refused(r, hook::INODE_CREATE);
+
+            // Already expired (monotonic clock, 1 ns after boot).
+            let expired = AllowVal {
+                expires_ns: 1,
+                ..forever
+            };
+            f.hooks.allow(Fixture::key(&e, W_DIR), expired).unwrap();
+            let r = fs::write(f.p("w/n"), b"x");
+            f.refused(r, hook::INODE_CREATE);
+
+            // Unlimited and current: every write passes and the rule stays.
+            f.hooks.allow(Fixture::key(&e, W_DIR), forever).unwrap();
+            fs::write(f.p("w/n"), b"x").unwrap();
+            fs::write(f.p("w/n2"), b"x").unwrap();
+            assert!(f.hooks.has_allow(Fixture::key(&e, W_DIR)));
+        });
+    }
+
+    #[test]
+    fn audit_mode_reports_without_blocking_and_off_mode_is_silent() {
+        with_fixture(|f| {
+            f.hooks.set_mode(mode::AUDIT).unwrap();
+            fs::write(f.p("w/audited"), b"x").unwrap();
+            let events = f.hooks.drain_events();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.verdict == verdict::AUDIT_WOULD_REFUSE)
+            );
+            f.hooks.set_mode(mode::OFF).unwrap();
+            fs::write(f.p("w/quiet"), b"x").unwrap();
+            assert_eq!(f.hooks.drain_events().len(), 0);
+        });
+    }
+
+    #[test]
+    fn repeated_attempts_are_rate_limited_per_program_and_place() {
+        with_fixture(|f| {
+            for _ in 0..200 {
+                let _ = fs::write(f.p("w/spam"), b"x");
+            }
+            let events = f.hooks.drain_events();
+            assert_ne!(events.len(), 0);
+            assert!(events.len() < 20, "{} events for one program", events.len());
+            assert!(f.hooks.counter(COUNT_SUPPRESSED).unwrap() > 0);
+        });
+    }
+
+    #[test]
+    fn events_carry_names_and_identities_never_contents() {
+        with_fixture(|f| {
+            let r = fs::write(f.p("w/secret-name"), b"TOPSECRET-CONTENT");
+            let e = f.refused(r, hook::INODE_CREATE);
+            assert_eq!(e.name_bytes(), b"secret-name");
+            assert_ne!(e.culprit.ino, 0);
+            // The event layout has no field that could hold file contents (T18).
+            assert!(e.name_bytes().len() <= phylax_bpf_abi::NAME_MAX_BYTES);
+        });
+    }
+
+    /// Not a test: keeps the hooks loaded, enforcing, with one unrelated directory watched, until
+    /// the file named by `PHYLAX_BENCH_STOP` appears. `scripts/bpf-bench.sh` runs it (ignored by
+    /// default, and it polls only because it is a throw-away benchmark helper, not the daemon).
+    #[test]
+    #[ignore = "benchmark helper, run by scripts/bpf-bench.sh"]
+    fn hold_the_hooks_for_the_benchmark() {
+        with_fixture(|f| {
+            let stop = PathBuf::from(std::env::var_os("PHYLAX_BENCH_STOP").expect("stop file"));
+            let ready = f.p("ready");
+            fs::write(&ready, b"").unwrap();
+            if let Some(path) = std::env::var_os("PHYLAX_BENCH_READY") {
+                fs::write(path, b"").unwrap();
+            }
+            while !stop.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            eprintln!("judged {} operations", f.judged());
+        });
+    }
+
+    #[test]
+    fn a_missing_object_or_btf_is_an_error_not_a_panic() {
+        let e = load(
+            Path::new("/nonexistent/object"),
+            Path::new("/nonexistent/btf"),
+        );
+        assert!(matches!(e, Err(LoadError::Read(_))));
+    }
+}

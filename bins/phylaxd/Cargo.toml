@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 aya = "0.16"
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "suggestions"] }
+phylax-bpf-abi.workspace = true
 phylax-core.workspace = true
 phylax-dbus.workspace = true
 phylax-posture.workspace = true

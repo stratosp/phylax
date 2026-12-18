@@ -45,20 +45,30 @@ major version; a mismatch fails the link step with an LLVM error.
 3. if any field cannot be found the object is not loaded: nothing runs with a guessed offset.
 
 The list of fields is `FIELDS` in `bins/phylaxd/src/bpf/offsets.rs`; a unit test fails if it
-and the `OFF_*` statics in `src/main.rs` disagree. **To read a new kernel field**, add a
-`static OFF_…` here and a row in `FIELDS`, nothing else.
+and the `OFF_*` globals in `src/offsets.rs` disagree. **To read a new kernel field**, add a
+entry to the `globals!` list in `src/offsets.rs` and a row in `FIELDS`, nothing else.
 
-## Smoke test
+## Privileged tests
 
-`cargo test -p phylaxd bpf` includes a test that loads the object, attaches it and checks the
-offsets by counting opens of one file. It **skips** unless all of these hold: the object is
-built, the kernel has BTF, `bpf` is in `/sys/kernel/security/lsm`, and the test runs as root.
-`PHYLAX_REQUIRE_BPF=1` turns a skip into a failure. To run it for real:
+`cargo test -p phylaxd bpf` includes tests that load the object, attach all hooks and exercise
+them against a fixture tree: each hook refuses an untrusted writer, a write outside the watched
+set is untouched, and an allow rule lets exactly the approved write through. They **skip** unless
+the object is built, the kernel has BTF, `bpf` is in `/sys/kernel/security/lsm`, and the test
+runs as root. `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure; `PHYLAX_TEST_DIR` chooses where
+the fixture tree is made (it must be a real filesystem, not the sandbox's overlay). To run them:
 
 ```sh
 crates/phylax-bpf/build.sh
 sudo -E env "PATH=$PATH" PHYLAX_REQUIRE_BPF=1 cargo test -p phylaxd bpf
 ```
+
+If the verifier rejects a program the failure message carries its log; paste it in the issue.
+
+## Overhead
+
+`scripts/bpf-bench.sh` times a write-heavy workload (a `cargo build` of this workspace is the
+budget in ADR 0006: under 2%) with and without the hooks loaded, with the watched set pointed
+at a directory the workload does not touch, which is the cost every unwatched write pays.
 
 These tests read the host's `/sys/kernel/btf` and `/sys/kernel/security/lsm` and load a program
 into the running kernel. That is the point of them, and an exception to "tests never read the

@@ -1,0 +1,12 @@
+[package]
+name = "phylax-bpf-abi"
+description = "Byte layouts shared by the kernel-side BPF programs and phylaxd (map keys, values, events)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

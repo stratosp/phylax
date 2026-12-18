@@ -119,7 +119,12 @@ name = "phylax-bpf"
 version = "0.0.1"
 dependencies = [
  "aya-ebpf",
+ "phylax-bpf-abi",
 ]
+
+[[package]]
+name = "phylax-bpf-abi"
+version = "0.0.1"
 
 [[package]]
 name = "proc-macro2"
