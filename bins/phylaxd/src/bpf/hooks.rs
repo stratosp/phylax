@@ -17,7 +17,8 @@ use aya::maps::{Array, HashMap, MapData, PerCpuArray, RingBuf};
 use aya::programs::Lsm;
 use aya::{Btf as AyaBtf, Ebpf, EbpfLoader};
 use phylax_bpf_abi::{
-    AllowKey, AllowVal, CFG_MODE, Event, MissingKey, WatchKey, WatchVal, hook, name_hash,
+    AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, Event, ExecKey, ExecVal, MissingKey, SeedKey,
+    TaskRecord, TaskState, WatchKey, WatchVal, hook, name_hash,
 };
 
 use super::btf::{Btf, BtfError};
@@ -68,6 +69,9 @@ pub struct Hooks {
     watch_devs: HashMap<MapData, u32, u8>,
     missing: HashMap<MapData, [u8; MissingKey::SIZE], [u8; WatchVal::SIZE]>,
     allow: HashMap<MapData, [u8; AllowKey::SIZE], [u8; AllowVal::SIZE]>,
+    tasks: HashMap<MapData, u64, [u8; TaskRecord::SIZE]>,
+    trusted_exec: HashMap<MapData, [u8; ExecKey::SIZE], [u8; ExecVal::SIZE]>,
+    seed: HashMap<MapData, [u8; SeedKey::SIZE], [u8; TaskState::SIZE]>,
     events: RingBuf<MapData>,
     counters: PerCpuArray<MapData, u64>,
 }
@@ -120,6 +124,9 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let watch_devs = HashMap::try_from(take("WATCH_DEVS")?).map_err(|e| aya_err(&e))?;
     let missing = HashMap::try_from(take("MISSING")?).map_err(|e| aya_err(&e))?;
     let allow = HashMap::try_from(take("ALLOW")?).map_err(|e| aya_err(&e))?;
+    let tasks = HashMap::try_from(take("TASKS")?).map_err(|e| aya_err(&e))?;
+    let trusted_exec = HashMap::try_from(take("TRUSTED_EXEC")?).map_err(|e| aya_err(&e))?;
+    let seed = HashMap::try_from(take("SEED")?).map_err(|e| aya_err(&e))?;
     let events = RingBuf::try_from(take("EVENTS")?).map_err(|e| aya_err(&e))?;
     let counters = PerCpuArray::try_from(take("COUNTERS")?).map_err(|e| aya_err(&e))?;
     Ok(Hooks {
@@ -131,6 +138,9 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
         watch_devs,
         missing,
         allow,
+        tasks,
+        trusted_exec,
+        seed,
         events,
         counters,
     })
@@ -192,6 +202,82 @@ impl Hooks {
         self.allow.get(&key.to_bytes(), 0).is_ok()
     }
 
+    /// Lists an executable as trusted: a file of a verified package (ADR 0007 section 2).
+    /// `flags` are `phylax_bpf_abi::exec_flag` bits. `generation` is the inode generation if the
+    /// caller knows it, else zero; the kernel re-checks owner, mode and link count either way.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn trust_exec(
+        &mut self,
+        dev: u32,
+        ino: u64,
+        flags: u32,
+        generation: u32,
+    ) -> Result<(), LoadError> {
+        let val = ExecVal { flags, generation };
+        self.trusted_exec
+            .insert(&ExecKey::new(dev, ino).to_bytes(), &val.to_bytes(), 0)
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Removes an executable from the trusted set.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn untrust_exec(&mut self, dev: u32, ino: u64) -> Result<(), LoadError> {
+        self.trusted_exec
+            .remove(&ExecKey::new(dev, ino).to_bytes())
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Gives the trust of a process that already existed. It takes effect the first time one
+    /// of its threads needs a decision, if that thread has no record yet. `start_ticks` comes
+    /// from [`super::seed::start_ticks_of`].
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn seed_task(
+        &mut self,
+        tgid: u32,
+        start_ticks: u64,
+        state: TaskState,
+    ) -> Result<(), LoadError> {
+        self.seed
+            .insert(
+                &SeedKey::new(tgid, start_ticks).to_bytes(),
+                &state.to_bytes(),
+                0,
+            )
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Opens or closes the package-transaction window.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn set_pacman_window(&mut self, open: bool) -> Result<(), LoadError> {
+        self.config
+            .set(CFG_PACMAN, &u32::from(open), 0)
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// The trust records the kernel holds, keyed by `task_struct` address. For tests and
+    /// diagnostics: the key says nothing user space can look up.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be read.
+    pub fn task_records(&self) -> Result<Vec<(u64, TaskRecord)>, LoadError> {
+        self.tasks
+            .iter()
+            .map(|entry| {
+                entry
+                    .map(|(task, bytes)| (task, TaskRecord::from_bytes(bytes)))
+                    .map_err(|e| aya_err(&e))
+            })
+            .collect()
+    }
+
     /// Every event waiting in the ring buffer, oldest first.
     pub fn drain_events(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
@@ -228,10 +314,16 @@ mod tests {
     //! `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure. They deliberately read the host's
     //! `/sys` and use a temporary directory as the watched tree (AGENTS.md rule 7 exception).
     use super::*;
-    use phylax_bpf_abi::{UNLIMITED_USES, kernel_dev, kind, mode, tier, verdict};
+    use phylax_bpf_abi::{
+        FileId, UNLIMITED_USES, culprit_kind, exec_flag, kernel_dev, kind, mode, task_flag, tier,
+        trust, verdict,
+    };
     use std::fs;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::sync::Mutex;
 
     /// One object in the kernel at a time: the tests share the maps' name space.
@@ -614,6 +706,452 @@ mod tests {
             }
             eprintln!("judged {} operations", f.judged());
         });
+    }
+
+    // ---- Process-chain trust (issue #67, ADR 0007; threats T02 and T03) ----
+
+    /// A system program by name, resolved through symlinks, or `None` (the test then skips).
+    fn bin(name: &str) -> Option<PathBuf> {
+        ["/usr/bin", "/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(name))
+            .find_map(|path| fs::canonicalize(path).ok())
+    }
+
+    impl Fixture {
+        /// Lists `path` as a trusted executable with the given `exec_flag` bits.
+        fn trust(&mut self, path: &Path, flags: u32) {
+            let (dev, ino) = ident(path);
+            self.hooks.trust_exec(dev, ino, flags, 0).unwrap();
+        }
+
+        /// Gives this process (and so the threads and children it starts from now on) the state
+        /// of a login session: trusted, descended from a terminal. Must come before anything in
+        /// the test spawns a process, because a record, once made, is not reseeded.
+        fn trust_self(&mut self) {
+            let pid = std::process::id();
+            let ticks = super::super::seed::start_ticks_of(Path::new("/proc"), pid).unwrap();
+            let state = TaskState {
+                trust: trust::TRUSTED,
+                flags: task_flag::TERMINAL,
+                ..TaskState::default()
+            };
+            self.hooks.seed_task(pid, ticks, state).unwrap();
+        }
+
+        /// The first refusal in the ring buffer.
+        fn first_refusal(&mut self) -> Event {
+            self.hooks
+                .drain_events()
+                .into_iter()
+                .find(|e| e.verdict == verdict::REFUSED)
+                .expect("a refusal in the ring buffer")
+        }
+
+        fn id_of(path: &Path) -> (u32, u64) {
+            ident(path)
+        }
+    }
+
+    fn succeeded(command: &mut Command) -> bool {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    fn assert_blames(event: &Event, culprit: &Path, kind: u8) {
+        let (dev, ino) = Fixture::id_of(culprit);
+        assert_eq!(
+            (event.culprit.dev, event.culprit.ino, event.culprit_kind),
+            (dev, ino, kind),
+            "culprit {}",
+            culprit.display()
+        );
+    }
+
+    /// Writes an executable script and returns its path.
+    fn script(f: &Fixture, name: &str, body: &str) -> PathBuf {
+        let path = f.p(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_package_binary_run_by_a_trusted_chain_writes_freely() {
+        // T02
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust_self();
+            f.trust(&cp, 0);
+            assert!(succeeded(
+                Command::new(&cp).arg(f.p("u/free")).arg(f.p("w/copied"))
+            ));
+            assert!(f.p("w/copied").exists());
+            assert_eq!(f.hooks.drain_events().len(), 0);
+        });
+    }
+
+    #[test]
+    fn a_process_nobody_seeded_is_untrusted_and_blames_what_it_ran() {
+        // T02, appendix case 21: unknown means untrusted, even for a listed program.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust(&cp, 0);
+            assert!(!succeeded(
+                Command::new(&cp).arg(f.p("u/free")).arg(f.p("w/copied"))
+            ));
+            assert!(!f.p("w/copied").exists());
+            let e = f.first_refusal();
+            assert_blames(&e, &cp, culprit_kind::EXECUTABLE);
+        });
+    }
+
+    #[test]
+    fn a_copied_binary_is_untrusted_whatever_it_is_called() {
+        // T02: identity is the inode, not the name or the contents.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust_self();
+            f.trust(&cp, 0);
+            let copy = f.p("u/renamed");
+            fs::copy(&cp, &copy).unwrap();
+            assert!(!succeeded(
+                Command::new(&copy).arg(f.p("u/free")).arg(f.p("w/c"))
+            ));
+            let e = f.first_refusal();
+            assert_blames(&e, &copy, culprit_kind::EXECUTABLE);
+        });
+    }
+
+    #[test]
+    fn an_interpreter_run_directly_is_untrusted() {
+        // T03: `sh -c`, and `sh script` (the script is not what the kernel sees).
+        with_fixture(|f| {
+            let Some(sh) = bin("sh") else { return };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            let dash_c = format!("echo > {}", f.p("w/c").display());
+            assert!(!succeeded(Command::new(&sh).args(["-c", &dash_c])));
+            let e = f.first_refusal();
+            assert_blames(&e, &sh, culprit_kind::INTERPRETER);
+
+            let file = script(
+                f,
+                "u/by-hand.sh",
+                &format!("echo > {}\n", f.p("w/d").display()),
+            );
+            Fixture::next_window();
+            assert!(!succeeded(Command::new(&sh).arg(&file)));
+            let e = f.first_refusal();
+            assert_blames(&e, &sh, culprit_kind::INTERPRETER);
+            assert!(!f.p("w/c").exists() && !f.p("w/d").exists());
+        });
+    }
+
+    #[test]
+    fn a_shell_reading_a_pipe_is_not_interactive() {
+        // T03: `curl | sh`. The interactive row needs a terminal on standard input.
+        with_fixture(|f| {
+            let Some(sh) = bin("sh") else { return };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            let mut child = Command::new(&sh)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let line = format!("echo > {}\n", f.p("w/piped").display());
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(line.as_bytes())
+                .unwrap();
+            assert!(!child.wait().unwrap().success());
+            let e = f.first_refusal();
+            assert_blames(&e, &sh, culprit_kind::INTERPRETER);
+        });
+    }
+
+    #[test]
+    fn a_child_of_an_untrusted_parent_stays_untrusted_and_the_parent_is_blamed() {
+        // T02, appendix case 3: malware running `cp` is blamed, not `cp`.
+        with_fixture(|f| {
+            let (Some(sh), Some(cp)) = (bin("sh"), bin("cp")) else {
+                return;
+            };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            f.trust(&cp, 0);
+            let line = format!(
+                "{} {} {}; true",
+                cp.display(),
+                f.p("u/free").display(),
+                f.p("w/z").display()
+            );
+            assert!(!succeeded(Command::new(&sh).args(["-c", &line])));
+            assert!(!f.p("w/z").exists());
+            let e = f.first_refusal();
+            assert_blames(&e, &sh, culprit_kind::INTERPRETER);
+        });
+    }
+
+    #[test]
+    fn an_untrusted_script_is_blamed_and_a_trusted_one_runs() {
+        // T03, appendix cases 8 and 9.
+        with_fixture(|f| {
+            let root = f.root.clone();
+            let (Some(sh), Some(cp)) = (bin("sh"), bin("cp")) else {
+                return;
+            };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            f.trust(&cp, 0);
+            let body = |name: &str| {
+                format!(
+                    "#!{}\n{} {} {}\n",
+                    sh.display(),
+                    cp.display(),
+                    root.join("u/free").display(),
+                    root.join(name).display()
+                )
+            };
+            let bad = script(f, "u/install.sh", &body("w/bad"));
+            assert!(!succeeded(&mut Command::new(&bad)));
+            assert!(!f.p("w/bad").exists());
+            let e = f.first_refusal();
+            assert_blames(&e, &bad, culprit_kind::SCRIPT);
+
+            let good = script(f, "u/packaged.sh", &body("w/good"));
+            f.trust(&good, 0);
+            assert!(succeeded(&mut Command::new(&good)));
+            assert!(f.p("w/good").exists());
+        });
+    }
+
+    #[test]
+    fn env_carries_the_script_it_was_started_for() {
+        // T03: `#!/usr/bin/env sh`. The script is judged, not `env` and not `sh -c`.
+        with_fixture(|f| {
+            let root = f.root.clone();
+            let (Some(sh), Some(cp), Some(env)) = (bin("sh"), bin("cp"), bin("env")) else {
+                return;
+            };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            f.trust(&cp, 0);
+            f.trust(&env, exec_flag::TRAMPOLINE);
+            let body = |name: &str| {
+                format!(
+                    "#!{} sh\n{} {} {}\n",
+                    env.display(),
+                    cp.display(),
+                    root.join("u/free").display(),
+                    root.join(name).display()
+                )
+            };
+            let good = script(f, "u/env-good.sh", &body("w/env-good"));
+            f.trust(&good, 0);
+            assert!(succeeded(&mut Command::new(&good)));
+            assert!(f.p("w/env-good").exists());
+
+            let bad = script(f, "u/env-bad.sh", &body("w/env-bad"));
+            assert!(!succeeded(&mut Command::new(&bad)));
+            let e = f.first_refusal();
+            assert_blames(&e, &bad, culprit_kind::SCRIPT);
+
+            // Typed directly there is no script, so `env sh -c` is an interpreter run directly.
+            Fixture::next_window();
+            let line = format!("echo > {}", f.p("w/env-c").display());
+            assert!(!succeeded(Command::new(&env).arg(&sh).args(["-c", &line])));
+            let e = f.first_refusal();
+            assert_blames(&e, &sh, culprit_kind::INTERPRETER);
+        });
+    }
+
+    #[test]
+    fn a_deleted_executable_is_untrusted() {
+        // T02, appendix case 22 (a `memfd` is the same: no name on disk).
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust_self();
+            let copy = f.p("u/doomed");
+            fs::copy(&cp, &copy).unwrap();
+            f.trust(&copy, 0);
+            // While it still has a name, the listing works.
+            assert!(succeeded(
+                Command::new(&copy).arg(f.p("u/free")).arg(f.p("w/alive"))
+            ));
+            let held = fs::File::open(&copy).unwrap();
+            fs::remove_file(&copy).unwrap();
+            let via_proc = format!("/proc/{}/fd/{}", std::process::id(), held.as_raw_fd());
+            assert!(!succeeded(
+                Command::new(via_proc)
+                    .arg(f.p("u/free"))
+                    .arg(f.p("w/ghost"))
+            ));
+            assert!(!f.p("w/ghost").exists());
+            let e = f.first_refusal();
+            assert_eq!(e.culprit_kind, culprit_kind::EXECUTABLE);
+        });
+    }
+
+    #[test]
+    fn records_die_with_their_tasks_so_a_reused_address_inherits_nothing() {
+        // T02: records are keyed by task address and removed in task_free.
+        with_fixture(|f| {
+            let Some(truth) = bin("true") else { return };
+            f.trust_self();
+            assert!(succeeded(&mut Command::new(&truth)));
+            let baseline = f.hooks.task_records().unwrap().len();
+            for _ in 0..40 {
+                assert!(succeeded(&mut Command::new(&truth)));
+            }
+            let mut left = f.hooks.task_records().unwrap().len();
+            for _ in 0..30 {
+                if left <= baseline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                left = f.hooks.task_records().unwrap().len();
+            }
+            assert!(
+                left <= baseline,
+                "{left} records remain, expected {baseline}"
+            );
+        });
+    }
+
+    #[test]
+    fn an_untrusted_task_reaching_into_a_trusted_one_taints_it() {
+        // T02, appendix case 23: /proc/<pid>/mem is a ptrace-class access.
+        with_fixture(|f| {
+            let (Some(sh), Some(dd), Some(mkfifo)) = (bin("sh"), bin("dd"), bin("mkfifo")) else {
+                return;
+            };
+            f.trust_self();
+            f.trust(&sh, 0);
+            let intruder = f.p("u/intruder");
+            fs::copy(&dd, &intruder).unwrap();
+            let release = |fifo: &Path| {
+                let mut w = fs::OpenOptions::new().write(true).open(fifo).unwrap();
+                w.write_all(b"go\n").unwrap();
+            };
+            let target = |f: &Fixture, fifo: &Path, out: &str| {
+                let line = format!(
+                    "read x < {}; echo hi > {}",
+                    fifo.display(),
+                    f.p(out).display()
+                );
+                Command::new(&sh)
+                    .args(["-c", &line])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            };
+
+            // Control: nobody touches the target, so it writes.
+            let fifo = f.p("u/fifo1");
+            assert!(succeeded(Command::new(&mkfifo).arg(&fifo)));
+            let mut calm = target(f, &fifo, "w/calm");
+            release(&fifo);
+            assert!(calm.wait().unwrap().success());
+            assert!(f.p("w/calm").exists());
+
+            // An untrusted program opens the target's memory for writing first.
+            let fifo = f.p("u/fifo2");
+            assert!(succeeded(Command::new(&mkfifo).arg(&fifo)));
+            let mut victim = target(f, &fifo, "w/tainted");
+            let mem = format!("of=/proc/{}/mem", victim.id());
+            let _ = succeeded(Command::new(&intruder).args([
+                "if=/dev/null",
+                &mem,
+                "count=0",
+                "conv=notrunc",
+            ]));
+            release(&fifo);
+            assert!(!victim.wait().unwrap().success());
+            assert!(!f.p("w/tainted").exists());
+            let e = f.first_refusal();
+            assert_blames(&e, &intruder, culprit_kind::EXECUTABLE);
+        });
+    }
+
+    #[test]
+    fn descendants_of_an_open_package_transaction_may_write_and_it_is_reported() {
+        // Appendix cases 12 and 14.
+        with_fixture(|f| {
+            let root = f.root.clone();
+            let (Some(sh), Some(env)) = (bin("sh"), bin("env")) else {
+                return;
+            };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            let pacman = f.p("u/pacman");
+            fs::copy(&env, &pacman).unwrap();
+            f.trust(&pacman, exec_flag::PACMAN);
+            let line = |name: &str| format!("echo > {}", root.join(name).display());
+
+            // Window closed: judged normally, and a hook script is an interpreter run directly.
+            assert!(!succeeded(
+                Command::new(&pacman)
+                    .arg(&sh)
+                    .args(["-c", &line("w/closed")])
+            ));
+            assert!(!f.p("w/closed").exists());
+            f.hooks.drain_events();
+
+            f.hooks.set_pacman_window(true).unwrap();
+            assert!(succeeded(
+                Command::new(&pacman).arg(&sh).args(["-c", &line("w/open")])
+            ));
+            assert!(f.p("w/open").exists());
+            let events = f.hooks.drain_events();
+            assert!(events.iter().any(|e| e.verdict == verdict::ALLOWED_PACMAN));
+
+            f.hooks.set_pacman_window(false).unwrap();
+            Fixture::next_window();
+            assert!(!succeeded(
+                Command::new(&pacman)
+                    .arg(&sh)
+                    .args(["-c", &line("w/closed-again")])
+            ));
+        });
+    }
+
+    #[test]
+    fn a_transaction_started_by_an_untrusted_chain_gets_no_allowance() {
+        // Appendix case 13: the test process is unseeded, so `pacman` never gains the flag.
+        with_fixture(|f| {
+            let (Some(sh), Some(env)) = (bin("sh"), bin("env")) else {
+                return;
+            };
+            f.trust(&sh, exec_flag::INTERP);
+            let pacman = f.p("u/pacman");
+            fs::copy(&env, &pacman).unwrap();
+            f.trust(&pacman, exec_flag::PACMAN);
+            f.hooks.set_pacman_window(true).unwrap();
+            let line = format!("echo > {}", f.p("w/sneaky").display());
+            assert!(!succeeded(
+                Command::new(&pacman).arg(&sh).args(["-c", &line])
+            ));
+            assert!(!f.p("w/sneaky").exists());
+            let _ = f.first_refusal();
+        });
+    }
+
+    #[test]
+    fn the_untouched_default_task_state_is_unknown() {
+        assert_eq!(TaskState::default().trust, trust::UNKNOWN);
+        assert_eq!(FileId::default().ino, 0);
     }
 
     #[test]
