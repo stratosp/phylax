@@ -5,7 +5,7 @@
 //! read makes the caller give up on judging that operation (it is allowed); it never makes a
 //! decision from partial data.
 
-use aya_ebpf::helpers::bpf_probe_read_kernel;
+use aya_ebpf::helpers::bpf_probe_read_kernel_buf;
 use phylax_bpf_abi::FileId;
 
 use crate::offsets::{self as off, get};
@@ -16,8 +16,13 @@ pub fn u64_at(addr: u64) -> Option<u64> {
     if addr == 0 {
         return None;
     }
+    // The destination is zeroed first so no path ever holds an undefined value: the compiler
+    // may move a store of an undefined value anywhere, and then the verifier sees a read of a
+    // register a call has clobbered.
+    let mut buf = [0u8; 8];
     // SAFETY: bpf_probe_read_kernel validates `addr`; an invalid address is an `Err`.
-    unsafe { bpf_probe_read_kernel(addr as *const u64) }.ok()
+    unsafe { bpf_probe_read_kernel_buf(addr as *const u8, &mut buf) }.ok()?;
+    Some(u64::from_le_bytes(buf))
 }
 
 /// Reads a `u32` at kernel address `addr`.
@@ -26,8 +31,10 @@ pub fn u32_at(addr: u64) -> Option<u32> {
     if addr == 0 {
         return None;
     }
+    let mut buf = [0u8; 4];
     // SAFETY: bpf_probe_read_kernel validates `addr`; an invalid address is an `Err`.
-    unsafe { bpf_probe_read_kernel(addr as *const u32) }.ok()
+    unsafe { bpf_probe_read_kernel_buf(addr as *const u8, &mut buf) }.ok()?;
+    Some(u32::from_le_bytes(buf))
 }
 
 /// Reads a pointer-sized field `offset` bytes into the struct at `base`.

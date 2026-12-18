@@ -53,13 +53,23 @@ pub fn current_mode() -> u32 {
     }
 }
 
+/// What `WATCH` says about `(dev, ino)`, or an all-zero value (`kind` 0, which no entry has)
+/// if nothing. It is not an `Option` on purpose: the compiler leaves the payload of a `None`
+/// undefined and may still store it, using a register a call has clobbered, which the verifier
+/// rejects. A plain value is defined on every path.
 #[inline(always)]
-fn lookup(dev: u32, ino: u64) -> Option<WatchVal> {
+fn lookup(dev: u32, ino: u64) -> WatchVal {
     let key = WatchKey::new(dev, ino);
-    // SAFETY: the pointer comes from a map lookup that returned it as valid for this program
-    // run; WatchVal is plain bytes, read by copy.
-    WATCH.get_ptr(&key).map(|p| unsafe { *p })
+    match WATCH.get_ptr(&key) {
+        // SAFETY: the pointer comes from a map lookup that returned it as valid for this
+        // program run; WatchVal is plain bytes, read by copy.
+        Some(p) => unsafe { *p },
+        None => NOT_WATCHED,
+    }
 }
+
+/// The value of "no entry": `kind` 0.
+const NOT_WATCHED: WatchVal = WatchVal { id: 0, tier: 0, kind: 0, flags: 0, pad: 0 };
 
 #[inline(always)]
 fn on_watched_device(dev: u32) -> bool {
@@ -77,9 +87,8 @@ fn climb(dentry: u64) -> Option<Hit> {
         }
         let inode = dentry_inode(parent)?;
         let (dev, ino) = identity(inode)?;
-        if let Some(val) = lookup(dev, ino)
-            && val.kind == kind::DIR
-        {
+        let val = lookup(dev, ino);
+        if val.kind == kind::DIR {
             return Some(Hit { val, dev, ino });
         }
         current = parent;
@@ -96,9 +105,8 @@ pub fn existing(dentry: u64, ancestors: bool, out: &mut Hit) -> bool {
     if !on_watched_device(dev) {
         return false;
     }
-    if let Some(val) = lookup(dev, ino)
-        && (val.kind != kind::ANCESTOR || ancestors)
-    {
+    let val = lookup(dev, ino);
+    if val.kind != 0 && (val.kind != kind::ANCESTOR || ancestors) {
         *out = Hit { val, dev, ino };
         return true;
     }
@@ -141,7 +149,8 @@ pub fn new_entry(dir: u64, dentry: u64, out: &mut Hit) -> bool {
     if !on_watched_device(dev) {
         return false;
     }
-    if let Some(val) = lookup(dev, ino) {
+    let val = lookup(dev, ino);
+    if val.kind != 0 {
         if val.kind == kind::DIR {
             *out = Hit { val, dev, ino };
             return true;
@@ -150,8 +159,12 @@ pub fn new_entry(dir: u64, dentry: u64, out: &mut Hit) -> bool {
             && let Some(hash) = name_hash_of(dentry)
         {
             let key = MissingKey::new(dev, ino, hash);
-            // SAFETY: the pointer comes from a map lookup and is valid for this program run.
-            if let Some(found) = MISSING.get_ptr(&key).map(|p| unsafe { *p }) {
+            let found = match MISSING.get_ptr(&key) {
+                // SAFETY: the pointer comes from a map lookup and is valid for this program run.
+                Some(p) => unsafe { *p },
+                None => NOT_WATCHED,
+            };
+            if found.kind != 0 {
                 *out = Hit { val: found, dev, ino };
                 return true;
             }
@@ -174,13 +187,12 @@ pub fn inode_only(inode: u64, out: &mut Hit) -> bool {
     if !on_watched_device(dev) {
         return false;
     }
-    match lookup(dev, ino) {
-        Some(val) if val.kind != kind::ANCESTOR => {
-            *out = Hit { val, dev, ino };
-            true
-        }
-        _ => false,
+    let val = lookup(dev, ino);
+    if val.kind != 0 && val.kind != kind::ANCESTOR {
+        *out = Hit { val, dev, ino };
+        return true;
     }
+    false
 }
 
 /// Does the rule at `rule` (found under `key`) allow this write? A rule must be for `uid` and
