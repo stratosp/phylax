@@ -76,9 +76,9 @@ fn on_watched_device(dev: u32) -> bool {
     WATCH_DEVS.get_ptr(&dev).is_some()
 }
 
-/// Climbs from `dentry` through at most [`MAX_DEPTH`] parents looking for a watched directory.
+/// Climbs from `dentry` (on device `dev`) through at most [`MAX_DEPTH`] parents looking for a watched directory.
 #[inline(always)]
-fn climb(dentry: u64) -> Option<Hit> {
+fn climb(dentry: u64, dev: u32) -> Option<Hit> {
     let mut current = dentry;
     for _ in 0..MAX_DEPTH {
         let parent = ptr_field(current, &off::OFF_DENTRY_D_PARENT)?;
@@ -86,7 +86,9 @@ fn climb(dentry: u64) -> Option<Hit> {
             return None; // the root of the file system
         }
         let inode = dentry_inode(parent)?;
-        let (dev, ino) = identity(inode)?;
+        // A parent is on the same file system as its child (a mount point's own parent is
+        // itself), so the device is read once by the caller and only the inode number here.
+        let ino = ptr_field(inode, &off::OFF_INODE_I_INO)?;
         let val = lookup(dev, ino);
         if val.kind == kind::DIR {
             return Some(Hit { val, dev, ino });
@@ -110,7 +112,7 @@ pub fn existing(dentry: u64, ancestors: bool, out: &mut Hit) -> bool {
         *out = Hit { val, dev, ino };
         return true;
     }
-    match climb(dentry) {
+    match climb(dentry, dev) {
         Some(hit) => {
             *out = hit;
             true
@@ -170,7 +172,7 @@ pub fn new_entry(dir: u64, dentry: u64, out: &mut Hit) -> bool {
             }
         }
     }
-    match climb(dentry) {
+    match climb(dentry, dev) {
         Some(hit) => {
             *out = hit;
             true
