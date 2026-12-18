@@ -39,6 +39,20 @@ globals!(
     OFF_SUPER_BLOCK_S_DEV,
     OFF_TASK_STRUCT_MM,
     OFF_MM_STRUCT_EXE_FILE,
+    OFF_BINPRM_BUF,
+    OFF_BINPRM_ARGC,
+    OFF_BINPRM_FILE,
+    OFF_BINPRM_INTERP,
+    OFF_BINPRM_FILENAME,
+    OFF_TASK_STRUCT_FILES,
+    OFF_TASK_STRUCT_START_BOOTTIME,
+    OFF_TASK_STRUCT_GROUP_LEADER,
+    OFF_FILES_STRUCT_FDT,
+    OFF_FDTABLE_FD,
+    OFF_INODE_I_MODE,
+    OFF_INODE_I_RDEV,
+    OFF_INODE_I_NLINK,
+    OFF_INODE_I_UID,
 );
 
 /// Reads one offset global. Volatile, so the compiler cannot fold the load-time zero into the

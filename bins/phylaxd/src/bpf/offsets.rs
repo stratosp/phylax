@@ -111,6 +111,76 @@ pub const FIELDS: &[KernelField] = &[
         strukt: "mm_struct",
         member: "exe_file",
     },
+    KernelField {
+        global: "OFF_BINPRM_BUF",
+        strukt: "linux_binprm",
+        member: "buf",
+    },
+    KernelField {
+        global: "OFF_BINPRM_ARGC",
+        strukt: "linux_binprm",
+        member: "argc",
+    },
+    KernelField {
+        global: "OFF_BINPRM_FILE",
+        strukt: "linux_binprm",
+        member: "file",
+    },
+    KernelField {
+        global: "OFF_BINPRM_INTERP",
+        strukt: "linux_binprm",
+        member: "interp",
+    },
+    KernelField {
+        global: "OFF_BINPRM_FILENAME",
+        strukt: "linux_binprm",
+        member: "filename",
+    },
+    KernelField {
+        global: "OFF_TASK_STRUCT_FILES",
+        strukt: "task_struct",
+        member: "files",
+    },
+    KernelField {
+        global: "OFF_TASK_STRUCT_START_BOOTTIME",
+        strukt: "task_struct",
+        member: "start_boottime",
+    },
+    KernelField {
+        global: "OFF_TASK_STRUCT_GROUP_LEADER",
+        strukt: "task_struct",
+        member: "group_leader",
+    },
+    KernelField {
+        global: "OFF_FILES_STRUCT_FDT",
+        strukt: "files_struct",
+        member: "fdt",
+    },
+    KernelField {
+        global: "OFF_FDTABLE_FD",
+        strukt: "fdtable",
+        member: "fd",
+    },
+    KernelField {
+        global: "OFF_INODE_I_MODE",
+        strukt: "inode",
+        member: "i_mode",
+    },
+    KernelField {
+        global: "OFF_INODE_I_RDEV",
+        strukt: "inode",
+        member: "i_rdev",
+    },
+    KernelField {
+        global: "OFF_INODE_I_NLINK",
+        strukt: "inode",
+        member: "i_nlink",
+    },
+    KernelField {
+        global: "OFF_INODE_I_UID",
+        strukt: "inode",
+        member: "i_uid",
+    },
 ];
 
 /// A field that could not be resolved, with the reason.
