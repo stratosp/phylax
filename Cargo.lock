@@ -459,6 +459,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "phylax-bpf-abi"
+version = "0.0.1"
+
+[[package]]
 name = "phylax-core"
 version = "0.0.1"
 dependencies = [
@@ -538,6 +542,7 @@ dependencies = [
  "aya",
  "clap",
  "futures-util",
+ "phylax-bpf-abi",
  "phylax-core",
  "phylax-dbus",
  "phylax-posture",

@@ -1,6 +1,6 @@
 //! The kernel struct fields the BPF programs read, and how their offsets reach the programs.
 //!
-//! Each [`KernelField`] names a read-only global in `crates/phylax-bpf/src/main.rs`. The
+//! Each [`KernelField`] names a read-only global in `crates/phylax-bpf/src/offsets.rs`. The
 //! loader looks the field up in the kernel's BTF ([`Btf::member_offset`]) and writes the
 //! number into the global before the program is loaded. If any field cannot be found the
 //! programs are not loaded at all: nothing ever runs with a guessed offset (ADR 0006).
@@ -19,7 +19,7 @@ pub struct KernelField {
 }
 
 /// Every offset the kernel side reads. Keep in step with the `OFF_*` globals in
-/// `crates/phylax-bpf/src/main.rs`; a test compares the two.
+/// `crates/phylax-bpf/src/offsets.rs`; a test compares the two.
 pub const FIELDS: &[KernelField] = &[
     KernelField {
         global: "OFF_FILE_F_INODE",
@@ -27,9 +27,89 @@ pub const FIELDS: &[KernelField] = &[
         member: "f_inode",
     },
     KernelField {
+        global: "OFF_FILE_F_MODE",
+        strukt: "file",
+        member: "f_mode",
+    },
+    KernelField {
+        global: "OFF_FILE_F_PATH",
+        strukt: "file",
+        member: "f_path",
+    },
+    KernelField {
+        global: "OFF_PATH_DENTRY",
+        strukt: "path",
+        member: "dentry",
+    },
+    KernelField {
+        global: "OFF_DENTRY_D_PARENT",
+        strukt: "dentry",
+        member: "d_parent",
+    },
+    KernelField {
+        global: "OFF_DENTRY_D_INODE",
+        strukt: "dentry",
+        member: "d_inode",
+    },
+    KernelField {
+        global: "OFF_DENTRY_D_NAME",
+        strukt: "dentry",
+        member: "d_name",
+    },
+    KernelField {
+        global: "OFF_QSTR_NAME",
+        strukt: "qstr",
+        member: "name",
+    },
+    KernelField {
+        global: "OFF_QSTR_LEN",
+        strukt: "qstr",
+        member: "len",
+    },
+    KernelField {
         global: "OFF_INODE_I_INO",
         strukt: "inode",
         member: "i_ino",
+    },
+    KernelField {
+        global: "OFF_INODE_I_SB",
+        strukt: "inode",
+        member: "i_sb",
+    },
+    KernelField {
+        global: "OFF_INODE_I_GENERATION",
+        strukt: "inode",
+        member: "i_generation",
+    },
+    KernelField {
+        global: "OFF_INODE_I_CTIME_SEC",
+        strukt: "inode",
+        member: "i_ctime_sec",
+    },
+    KernelField {
+        global: "OFF_INODE_I_CTIME_NSEC",
+        strukt: "inode",
+        member: "i_ctime_nsec",
+    },
+    KernelField {
+        global: "OFF_INODE_I_SIZE",
+        strukt: "inode",
+        member: "i_size",
+    },
+    KernelField {
+        global: "OFF_SUPER_BLOCK_S_DEV",
+        strukt: "super_block",
+        member: "s_dev",
+    },
+    KernelField {
+        global: "OFF_TASK_STRUCT_MM",
+        strukt: "task_struct",
+        member: "mm",
+    },
+    KernelField {
+        global: "OFF_MM_STRUCT_EXE_FILE",
+        strukt: "mm_struct",
+        member: "exe_file",
     },
 ];
 
@@ -77,15 +157,16 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    /// The `OFF_*` globals declared by the kernel-side source.
+    /// The `OFF_*` globals declared by the kernel-side source (the `globals!` list).
     fn declared_globals() -> BTreeSet<String> {
         let source =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/phylax-bpf/src/main.rs");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/phylax-bpf/src/offsets.rs");
         std::fs::read_to_string(source)
             .expect("kernel-side source is in the repository")
             .lines()
-            .filter_map(|l| l.trim().strip_prefix("static OFF_"))
-            .map(|rest| format!("OFF_{}", rest.split(':').next().unwrap_or("").trim()))
+            .map(str::trim)
+            .filter(|l| l.starts_with("OFF_") && l.ends_with(','))
+            .map(|l| l.trim_end_matches(',').to_owned())
             .collect()
     }
 

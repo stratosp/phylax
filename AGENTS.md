@@ -42,6 +42,7 @@ commit. CI runs the same commands.
 | `crates/phylax-sensors` | inotify watcher, pacman transaction window, SUID sweep | M1 |
 | `crates/phylax-pkgtrust` | AUR scanner integration, blocklist checks, package provenance | M1–M2 |
 | `crates/phylax-scan` | Targeted scans: clamd/clamscan client, YARA-X, quarantine, detection-feed client | M3, M3b |
+| `crates/phylax-bpf-abi` | Byte layouts shared by the kernel programs and `phylaxd` (no deps, no `unsafe`) | M1 |
 | `crates/phylax-bpf` | BPF-LSM blocking programs, built for the BPF target with aya-ebpf; not a workspace member | M1 |
 | `bins/phylaxd` | Always-on, read-only daemon | M0–M1 |
 | `bins/phylax-actiond` | Privileged helper for allow/revert/quarantine (polkit-gated) | M1 |

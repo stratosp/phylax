@@ -20,12 +20,22 @@ rm -rf target vendor
 
 obj=target/bpfel-unknown-none/release/phylax-bpf
 sections=$(readelf -S -W "$obj")
-for want in 'lsm/file_open' 'license' '.rodata' 'maps' '.BTF' '.BTF.ext'; do
+for want in 'license' '.rodata' 'maps' '.BTF' '.BTF.ext'; do
     grep -q " $want " <<<"$sections" || { echo "object has no $want section" >&2; exit 1; }
 done
-# The globals the loader fills in must be in .rodata (see bins/phylaxd/src/bpf/offsets.rs).
+# Every required hook in phylax-bpf-abi's table must be a program in the object (#66).
+hooks=$(sed -n '/pub const ALL/,/];/p' ../phylax-bpf-abi/src/lib.rs \
+    | sed -n 's/.*"\([a-z_]*\)", true),.*/\1/p')
+[ -n "$hooks" ] || { echo "found no required hooks in phylax-bpf-abi" >&2; exit 1; }
+for hook in $hooks; do
+    grep -q " lsm/$hook " <<<"$sections" || { echo "object has no lsm/$hook section" >&2; exit 1; }
+done
+# The globals the loader fills in must be in the object (see bins/phylaxd/src/bpf/offsets.rs),
+# and so must the maps it opens (bins/phylaxd/src/bpf/hooks.rs).
 symbols=$(readelf -s -W "$obj")
-for want in OFF_FILE_F_INODE OFF_INODE_I_INO WATCHED_INO OPENS; do
+globals=$(grep -o '^    OFF_[A-Z_]*' src/offsets.rs | tr -d ' ')
+[ -n "$globals" ] || { echo "found no OFF_ globals in src/offsets.rs" >&2; exit 1; }
+for want in $globals CONFIG WATCH WATCH_DEVS MISSING ALLOW EVENTS COUNTERS; do
     grep -q " $want\$" <<<"$symbols" || { echo "object has no symbol $want" >&2; exit 1; }
 done
-echo "ok: $(stat -c %s "$obj") bytes"
+echo "ok: $(stat -c %s "$obj") bytes, $(wc -w <<<"$hooks") required hooks"

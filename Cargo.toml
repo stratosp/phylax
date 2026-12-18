@@ -30,6 +30,7 @@ phylax-sensors = { path = "crates/phylax-sensors" }
 phylax-posture = { path = "crates/phylax-posture" }
 phylax-pkgtrust = { path = "crates/phylax-pkgtrust" }
 phylax-scan = { path = "crates/phylax-scan" }
+phylax-bpf-abi = { path = "crates/phylax-bpf-abi" }
 
 [profile.release]
 lto = "thin"
