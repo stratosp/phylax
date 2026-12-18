@@ -175,20 +175,45 @@ socket or as a separate process.
 Blocks untrusted writes to core startup locations as they happen (see 1a), and gives
 alert-and-revert on high-churn locations.
 
-- **Alert-and-revert tier:** `~/.bashrc`, `~/.zshrc`, `~/.profile`, fish config,
-  `~/.local/share/applications`, `~/.ssh/config`. Flatpak's generated launchers excluded.
-- **Blocked tier:** every other path below, plus `/etc/ld.so.conf.d`, `/etc/modprobe.d`
-  and `/etc/sudoers`.
+The tables live in `crates/phylax-core/src/paths.rs` (`WatchedPaths`), and that file is the
+source of truth; this section must match it (a test checks that every row appears here). `~` stands for root's home
+and each ordinary user's (uid 1000 and up, home under `/home`). A path in two tiers takes the
+stricter one; `[watch] exclude` wins over both. Matching is by path component on a resolved
+path: `..`, `//` and `/proc` or `/dev/fd` paths are rejected, never normalised (T04).
 
-- **System paths:** `/etc/systemd/system`, `/etc/systemd/user`,
-  `/usr/lib/systemd/{system,user}`, `/etc/ld.so.preload`, `/etc/cron*`,
-  `/var/spool/cron`, `/etc/sudoers.d`, `/etc/profile.d`, `/etc/pam.d`,
-  `/etc/xdg/autostart`, `/etc/udev/rules.d`, `/etc/modules-load.d`,
+- **Alert-and-revert tier** (people and installers edit these often): `~/.bashrc`,
+  `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshenv`, `~/.zprofile`, `~/.zshrc`,
+  `~/.zlogin`, `~/.xprofile`, `~/.config/fish/config.fish`, `~/.local/share/applications`,
+  `~/.ssh/config`. Flatpak's generated launchers (under its `exports` directories) are
+  excluded.
+- **Blocked tier:** every path below, plus `/etc/ld.so.conf`, `/etc/ld.so.conf.d`,
+  `/etc/modprobe.d` and `/etc/sudoers`.
+- **Critical** (blocked tier; even trusted programs are refused unless pacman writes them,
+  ADR 0007): `/etc/ld.so.preload`, `/etc/sudoers`, `/etc/sudoers.d`, `/etc/pam.d`,
   `/etc/ssh/sshd_config*`.
-- **Per-user paths:** `~/.config/systemd/user`, `~/.config/autostart`,
-  `~/.config/plasma-workspace/{env,shutdown}`, `~/.bashrc`, `~/.zshrc`, `~/.profile`,
-  `~/.config/fish/conf.d`, `~/.ssh/authorized_keys`, `~/.local/share/applications`,
-  `~/.config/environment.d`.
+
+- **System paths:** `/etc/systemd/{system,user}`, `/usr/lib/systemd/{system,user}`,
+  `/etc/systemd/{system,user}-generators`, `/usr/lib/systemd/{system,user}-generators`,
+  `/etc/ld.so.preload`, `/etc/cron*`, `/var/spool/cron`, `/etc/sudoers.d`, `/etc/profile.d`,
+  `/etc/environment`, `/etc/environment.d`, `/etc/pam.d`, `/etc/xdg/autostart`,
+  `/etc/xdg/plasma-workspace/env`, `/etc/xprofile`, `/etc/udev/rules.d`,
+  `/etc/modules-load.d`, `/etc/mkinitcpio.conf`, `/etc/mkinitcpio.conf.d`,
+  `/etc/ssh/sshd_config*`.
+- **Per-user paths (blocked):** `~/.config/systemd/user`, `~/.local/share/systemd/user`,
+  `~/.config/autostart`, `~/.config/autostart-scripts`,
+  `~/.config/plasma-workspace/{env,shutdown}`, `~/.config/environment.d`,
+  `~/.config/fish/conf.d`, `~/.ssh/authorized_keys`.
+- **Why these were added (T05).** Each was checked against upstream documentation or source on
+  13 December 2026: systemd.unit(5) (`$XDG_DATA_HOME/systemd/user`), systemd.generator(5),
+  environment.d(5) and pam_env(8) (`/etc/environment`, `/etc/environment.d`, and
+  `LD_PRELOAD` can be set there), ld.so(8) (`/etc/ld.so.conf`), the zsh manual
+  (`.zshenv`, `.zprofile`, `.zlogin`), the bash manual (`.bash_profile`, `.bash_login`),
+  SDDM's `Xsession` script (`/etc/xprofile`, `~/.xprofile`), mkinitcpio.conf(5)
+  (`/etc/mkinitcpio.conf.d`), and Plasma's `startplasma.cpp` and autostart KCM source
+  (`plasma-workspace/env` in every config directory including `/etc/xdg`, `autostart-scripts`
+  migrated to autostart entries at login, `plasma-workspace/shutdown`). Not added because it
+  could not be confirmed: `~/.config/mimeapps.list` and boot loader entries (see the PR for
+  #51 and T05).
 - **Sweeps:** SUID/SGID after each pacman transaction and daily.
 
 Pipeline:
