@@ -1,6 +1,7 @@
 //! Package trust: which packages can be trusted, and which package a change came from.
 //!
 //! Phylax does not analyse PKGBUILDs itself. This crate:
+//! - answers "which package owns this file?" from pacman's local database ([`PackageIndex`]);
 //! - detects an installed AUR scanner (aur-scanner or pkgwatch) and reads its verdicts;
 //! - compares foreign packages (`pacman -Qm`) with community blocklists of known-malicious
 //!   AUR packages (the lists are fetched by the CLI, as the user, opt-in);
@@ -8,3 +9,8 @@
 //!   transaction window.
 //!
 //! Milestone: M2 (provenance helpers start in M1).
+
+mod index;
+mod parse;
+
+pub use index::{BuildReport, Error, Options, PackageIndex, PackageRef};

@@ -1,0 +1,14 @@
+%FILES%
+usr/
+usr/bin/
+usr/bin/bash
+usr/bin/sh
+etc/
+etc/bash.bashrc
+usr/share/
+usr/share/doc/
+usr/share/doc/bash/
+usr/share/doc/bash/README
+
+%BACKUP%
+etc/bash.bashrc	0123456789abcdef0123456789abcdef
