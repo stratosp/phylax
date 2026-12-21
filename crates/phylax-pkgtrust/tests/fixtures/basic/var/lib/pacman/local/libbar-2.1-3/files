@@ -1,0 +1,5 @@
+%FILES%
+usr/
+usr/lib/
+usr/lib/libbar.so
+usr/lib/shared-plugin.so
