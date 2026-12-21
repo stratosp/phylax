@@ -311,8 +311,19 @@ cookie stores or `~/.ssh`.
 | `phylax-gui` | user | while open | persistence events, posture, quarantine, settings |
 
 - **D-Bus:** `io.github.stratosp.Phylax1` (daemon), `io.github.stratosp.Phylax1.Action`
-  (helper). Methods `GetStatus`, `GetPosture`, `ListEvents`, `Scan(paths)`,
-  `ListQuarantine`; signals `EventRaised`, `ScanFinished`, `PostureChanged`.
+  (helper); the contract lives in `crates/phylax-dbus`, which documents who may call what.
+  - Daemon methods: `GetStatus`, `GetPosture`, `RefreshPosture` (M0); `ListEvents(since,
+    limit)` (a user sees their own files' events, `wheel` also system events; page size
+    at most 500), `BeginTransaction` / `EndTransaction` (root only, the alpm-hook window),
+    `Reload` (`phylax-actiond` only) (M1); `Scan(paths)`, `ListQuarantine` (M3).
+  - Daemon signals: `PostureChanged` (M0); `EventRaised(id, severity, summary)` and
+    `ProtectionChanged(mode, reason)` with modes `blocking | fallback | off` (M1);
+    `ScanFinished` (M3). Signals carry no paths or file contents.
+  - Helper methods (`/io/github/stratosp/Phylax1/Action`): `Allow(event_id, scope)` with
+    scope `once | always`, `Revert(event_id)`, `KeepBlocked(event_id)`, `UnblockAll()`.
+    They take event ids, never paths (T14).
+  - Errors: `NotAuthorized`, `UnknownEvent`, `AlreadyResolved`, `WindowNotOpen`,
+    `InvalidArgument`, all under `io.github.stratosp.Phylax1.Error`.
 - **polkit:** status readable by the active local user; allow/revert/restore/settings
   need `auth_admin_keep`.
 - **Storage:** `/etc/phylax/phylax.toml`; `/etc/phylax/rules.d/*.yaml` (shipped rules in
