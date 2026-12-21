@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Totally Legit Updater
+Name[de]=Aktualisierer
+Exec=/home/user/.local/bin/updater --open %U --icon=%i %%literal "/opt/a b/x" %f
+TryExec=/home/user/.local/bin/updater
+Hidden=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;KDE;
+NotShowIn=XFCE;
+
+[Desktop Action new]
+Name=New
+Exec=/home/user/.local/bin/other

