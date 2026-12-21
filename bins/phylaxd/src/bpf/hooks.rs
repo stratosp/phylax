@@ -897,7 +897,9 @@ mod tests {
             f.trust(&sh, exec_flag::INTERP);
             f.trust(&cp, 0);
             let line = format!(
-                "{} {} {}; true",
+                // `|| exit 1` makes the shell fail when `cp` does, and keeps it from replacing
+                // itself with `cp`, so the parent really is the one that ran a command.
+                "{} {} {} || exit 1; true",
                 cp.display(),
                 f.p("u/free").display(),
                 f.p("w/z").display()
