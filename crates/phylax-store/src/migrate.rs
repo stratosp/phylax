@@ -11,7 +11,10 @@ use crate::SCHEMA_VERSION;
 use crate::StoreError;
 
 /// The embedded migrations, oldest first. Append only; never edit a released migration.
-pub(crate) const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_m1.sql"),
+];
 
 /// Reads the database's schema version.
 pub(crate) fn current(conn: &Connection) -> rusqlite::Result<u32> {

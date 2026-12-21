@@ -1,8 +1,13 @@
 //! SQLite state for Phylax: baseline hashes, events and posture history, stored in
 //! `/var/lib/phylax/state.db` (WAL mode).
 //!
-//! Milestone: M0 (schema, migrations, posture history), M1 (baseline and events). The
-//! baseline and event tables exist from schema v1 so later migrations stay small.
+//! Milestone: M0 (schema, migrations, posture history), M1 (baseline, events, allow rules,
+//! pending approvals, transaction windows and snapshots of earlier file versions).
+//!
+//! Who may see what (T15): every query that returns events, approvals or rules takes a
+//! [`Viewer`], and a caller that is not [`Viewer::All`] only ever gets rows for its own uid.
+//! No method returns file contents by path (T16): a snapshot is fetched by event id, through
+//! the same filter.
 //!
 //! This crate knows nothing about posture checks: callers convert their results into
 //! [`ResultRow`]s.
@@ -12,10 +17,39 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
+mod allow;
+mod approvals;
+mod events;
 mod migrate;
+mod snapshots;
+
+pub use allow::{AllowKey, AllowRule, NewAllowRule, Scope};
+pub use approvals::{PendingApproval, Txn};
+pub use events::{EVENT_RETENTION_SECS, Event, EventQuery, NewEvent};
+pub use snapshots::{MAX_SNAPSHOT_BYTES, Snapshots};
 
 /// The schema version this build of the crate creates and understands.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// Whose rows a caller may see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewer {
+    /// Everything, including system events and rows of unknown owner. For `wheel` members and
+    /// the daemon itself; the D-Bus layer decides who qualifies.
+    All,
+    /// Only rows that belong to this uid.
+    Uid(u32),
+}
+
+impl Viewer {
+    /// The uid to filter by, or `None` for no filter.
+    fn uid(self) -> Option<i64> {
+        match self {
+            Self::All => None,
+            Self::Uid(uid) => Some(i64::from(uid)),
+        }
+    }
+}
 
 /// How long a connection waits for a lock held by another connection, in milliseconds.
 const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -40,6 +74,8 @@ pub struct ResultRow {
 pub enum StoreError {
     /// SQLite reported an error.
     Sqlite(rusqlite::Error),
+    /// Reading or writing a snapshot file failed.
+    Io(std::io::Error),
     /// The database was written by a newer Phylax than this one.
     SchemaTooNew {
         /// The schema version found in the database.
@@ -53,6 +89,7 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sqlite(e) => write!(f, "database error: {e}"),
+            Self::Io(e) => write!(f, "snapshot error: {e}"),
             Self::SchemaTooNew { found, supported } => write!(
                 f,
                 "database has schema version {found}, but this Phylax only understands up to \
@@ -66,8 +103,15 @@ impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sqlite(e) => Some(e),
+            Self::Io(e) => Some(e),
             Self::SchemaTooNew { .. } => None,
         }
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
     }
 }
 
@@ -207,6 +251,12 @@ impl Store {
             [keep],
         )?)
     }
+}
+
+/// A uid read from the database. Out-of-range values (never written by this crate) read as
+/// root-only rather than wrapping into a real user.
+fn uid_from_sql(v: i64) -> u32 {
+    u32::try_from(v).unwrap_or(0)
 }
 
 /// SQLite integers are signed; clamp times rather than wrapping.
