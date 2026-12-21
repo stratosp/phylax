@@ -7,5 +7,7 @@
 #![allow(dead_code, reason = "wired into the daemon by the loader issue (#68)")]
 
 pub mod btf;
+pub mod devs;
 pub mod hooks;
 pub mod offsets;
+pub mod seed;

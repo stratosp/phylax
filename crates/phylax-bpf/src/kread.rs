@@ -71,17 +71,11 @@ pub fn dentry_inode(dentry: u64) -> Option<u64> {
     ptr_field(dentry, &off::OFF_DENTRY_D_INODE)
 }
 
-/// The identity of the program the current task is running (`current->mm->exe_file`), or an
-/// all-zero identity for kernel threads and when a read fails. This is the stand-in for the
-/// culprit that ADR 0007's task state will supply (issue #67).
+/// The full identity of the file behind `inode`: device, inode, generation, change time and
+/// size (ADR 0007 section 5). A read that fails leaves its field zero.
 #[inline(always)]
-pub fn current_exe(task: u64) -> FileId {
+pub fn file_id(inode: u64, dev: u32, ino: u64) -> FileId {
     let mut id = FileId::default();
-    let exe = ptr_field(task, &off::OFF_TASK_STRUCT_MM)
-        .and_then(|mm| ptr_field(mm, &off::OFF_MM_STRUCT_EXE_FILE))
-        .and_then(|file| ptr_field(file, &off::OFF_FILE_F_INODE));
-    let Some(inode) = exe else { return id };
-    let Some((dev, ino)) = identity(inode) else { return id };
     id.dev = dev;
     id.ino = ino;
     id.generation = u32_at(inode + get(&off::OFF_INODE_I_GENERATION)).unwrap_or(0);
@@ -91,4 +85,33 @@ pub fn current_exe(task: u64) -> FileId {
     id.ctime_nsec = u32_at(inode + get(&off::OFF_INODE_I_CTIME_NSEC)).unwrap_or(0) & 0x7fff_ffff;
     id.size = u64_at(inode + get(&off::OFF_INODE_I_SIZE)).unwrap_or(0);
     id
+}
+
+/// The identity of the program the current task is running (`current->mm->exe_file`), or an
+/// all-zero identity for kernel threads and when a read fails. It names the culprit for a task
+/// that has no trust record or no recorded culprit.
+#[inline(always)]
+pub fn current_exe(task: u64) -> FileId {
+    let exe = ptr_field(task, &off::OFF_TASK_STRUCT_MM)
+        .and_then(|mm| ptr_field(mm, &off::OFF_MM_STRUCT_EXE_FILE))
+        .and_then(|file| ptr_field(file, &off::OFF_FILE_F_INODE));
+    let Some(inode) = exe else { return FileId::default() };
+    let Some((dev, ino)) = identity(inode) else { return FileId::default() };
+    file_id(inode, dev, ino)
+}
+
+/// Is the open file at `fd[0]` of `task` a terminal (a character device with a tty major
+/// number)? Used for the interactive-shell rule (ADR 0007 section 4).
+#[inline(always)]
+pub fn stdin_is_tty(task: u64) -> bool {
+    let Some(files) = ptr_field(task, &off::OFF_TASK_STRUCT_FILES) else { return false };
+    let Some(fdt) = ptr_field(files, &off::OFF_FILES_STRUCT_FDT) else { return false };
+    let Some(fds) = ptr_field(fdt, &off::OFF_FDTABLE_FD) else { return false };
+    let Some(file) = u64_at(fds) else { return false };
+    let Some(inode) = ptr_field(file, &off::OFF_FILE_F_INODE) else { return false };
+    let Some(mode) = u32_at(inode + get(&off::OFF_INODE_I_MODE)) else { return false };
+    let Some(rdev) = u32_at(inode + get(&off::OFF_INODE_I_RDEV)) else { return false };
+    // S_IFCHR, and the major number of a tty, the console or a pseudo-terminal slave.
+    let major = rdev >> 20;
+    (mode & 0o170_000) == 0o020_000 && (major == 4 || major == 5 || (136..=143).contains(&major))
 }

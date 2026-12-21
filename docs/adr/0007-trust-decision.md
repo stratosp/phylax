@@ -317,3 +317,47 @@ The same table drives the Rust function and the kernel tests (task states as `T`
 | 21 | process started before the programs attached, not yet seeded | any blocked path | refuse (unknown), then correct after seeding |
 | 22 | unlinked trusted executable run through `/proc/self/fd` or `memfd` | any blocked path | refuse |
 | 23 | untrusted task `ptrace`s a trusted editor, which then writes | any blocked path | refuse (target tainted) |
+
+## Addendum (18 December 2026) — how the `bpf-trust` issue (#67) implements this
+
+The gates in section 9 item 1 pass on kernel 6.18: `linux_binprm.buf`, `argc`, `file`, `interp`
+and `filename`, `task_struct.files`, `start_boottime` and `group_leader`, `files_struct.fdt`,
+`fdtable.fd` and the inode's `i_mode`, `i_rdev`, `i_nlink`, `i_uid` and `i_generation` all
+resolve from BTF and are read with `bpf_probe_read_kernel`. Where the implementation differs
+from the text above:
+
+1. **The task record lives in a hash map, not task-local storage.** `aya` cannot declare a
+   task-storage map and user space cannot seed one. `TASKS` is keyed by the `task_struct`
+   address; `task_alloc` inserts a child with a copy of its parent's state and `task_free`
+   deletes it, so a reused address starts empty and a pid never appears in the key (T02 holds
+   as before). If the map is full the insert fails and the task has no record, which is
+   untrusted for the blocked tier: it fails closed.
+2. **Seeding is by `(tgid, start time)`.** A process that existed before the programs attached
+   has no record. The `SEED` map, keyed by thread group id and the leader's start time in clock
+   ticks (field 22 of `/proc/<pid>/stat`), gives it one the first time it needs a decision. A
+   reused pid has a different start time. A record, once made, is never reseeded, so the daemon
+   seeds before it leaves audit mode.
+3. **Script stages are told apart by `bprm->interp != bprm->filename`.** The script handler
+   repoints `interp` at the interpreter, so the second stage of `#!` and of `binfmt_misc` is
+   recognised from kernel data alone; the script's identity is kept in the record from the first
+   stage (`SCRIPT_PENDING`), and `env` hands it on to its next exec. Nothing stale can be
+   mistaken for the second stage of a later exec.
+4. **`trusted_exec` is keyed by `(dev, ino)`** with the generation in the value and zero meaning
+   "not recorded": user space cannot read `i_generation` without `unsafe`. The kernel checks
+   root ownership, `mode & 022 == 0`, a link count above zero and, when recorded, the
+   generation. Entries from the package database carry zero.
+5. **A tainted process taints all its threads.** `ptrace_access_check` with the attach bit
+   (ptrace, `/proc/<pid>/mem`, `process_vm_writev`) by an untrusted task marks the target and its
+   thread-group leader `TAINTED`; threads created later inherit the flag, and the decision also
+   reads the leader's flag.
+6. **Kernel threads** (no address space) with no record are trusted, as section 3 says.
+7. **Not covered by tests here:** the interactive-shell row needs a pseudo-terminal, which the
+   privileged tests cannot open without `unsafe`; the "not a terminal" half is tested, and the
+   positive half is for audit-mode traffic on the owner's machine (section 9 item 4).
+8. **The device in every identity is the super block's `s_dev`, taken from `mountinfo`.** On
+   btrfs subvolumes, which CachyOS uses for `/` and `/home`, `stat` reports a per-subvolume
+   device that the kernel programs never see, so a `trusted_exec` or `watch` entry built from
+   `stat` would never match. `phylaxd` maps a path to the device of its mount in
+   `/proc/self/mountinfo` (`bpf::devs::Mounts`); found by the privileged tests on the owner's
+   machine.
+

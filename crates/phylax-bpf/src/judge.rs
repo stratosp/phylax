@@ -14,16 +14,17 @@
 //! allow rule matches. That is the "trusts nothing" stub the hooks are built and tested with.
 
 use aya_ebpf::helpers::{
-    bpf_get_current_pid_tgid, bpf_get_current_task, bpf_get_current_uid_gid, bpf_ktime_get_ns,
+    bpf_get_current_pid_tgid, bpf_get_current_uid_gid, bpf_ktime_get_ns,
     bpf_probe_read_kernel_str_bytes,
 };
 use phylax_bpf_abi::{
-    AllowKey, AllowVal, CFG_MODE, EPERM, Event, MAX_DEPTH, MissingKey, NAME_HASH_INIT,
+    AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, EPERM, Event, MAX_DEPTH, MissingKey, NAME_HASH_INIT,
     NAME_MAX_BYTES, RecentKey, UNLIMITED_USES, WatchKey, WatchVal, kind, mode, name_hash_finish,
     name_hash_step, tier, verdict,
 };
 
-use crate::kread::{self, dentry_inode, identity, ptr_field, u32_at};
+use crate::kread::{dentry_inode, identity, ptr_field, u32_at};
+use crate::trust;
 use crate::maps::{
     ALLOW, CONFIG, COUNT_DROPPED, COUNT_JUDGED, COUNT_SUPPRESSED, COUNTERS, EVENTS, MISSING,
     RECENT, WATCH, WATCH_DEVS,
@@ -229,28 +230,35 @@ pub fn decide(hook: u8, hit: &Hit, dentry: u64) -> i32 {
     }
     count(COUNT_JUDGED);
 
-    // SAFETY: bpf_get_current_task returns the current task_struct pointer as an integer;
-    // it is only used as an address for probe reads.
-    let task = unsafe { bpf_get_current_task() };
-    let culprit = kread::current_exe(task);
+    let task = trust::current_task();
+    let mut culprit = phylax_bpf_abi::FileId::default();
+    let window = matches!(CONFIG.get(CFG_PACMAN), Some(open) if *open != 0);
+    let standing = trust::standing(task, window, &mut culprit);
+    let allowed = standing & 0xff;
+    let ckind = (standing >> 8) as u8;
+    if allowed == trust::ALLOW_TRUSTED {
+        return 0;
+    }
     let uid = bpf_get_current_uid_gid() as u32;
     // SAFETY: a plain helper call with no arguments.
     let now = unsafe { bpf_ktime_get_ns() };
+    if allowed == trust::ALLOW_PACMAN {
+        emit(hook, verdict::ALLOWED_PACMAN, hit, dentry, &culprit, ckind, uid, now, true);
+        return 0;
+    }
 
-    // Trust (ADR 0007): no task has a trust record yet, so every task is untrusted for the
-    // blocked tier. Issue #67 replaces this with the record set at exec.
     let key = AllowKey::new(culprit, hit.val.id);
     if let Some(rule) = ALLOW.get_ptr_mut(&key)
         && rule_allows(&key, rule, uid, now)
     {
-        emit(hook, verdict::ALLOWED_BY_RULE, hit, dentry, &culprit, uid, now, false);
+        emit(hook, verdict::ALLOWED_BY_RULE, hit, dentry, &culprit, ckind, uid, now, false);
         return 0;
     }
     if mode == mode::ENFORCE {
-        emit(hook, verdict::REFUSED, hit, dentry, &culprit, uid, now, true);
+        emit(hook, verdict::REFUSED, hit, dentry, &culprit, ckind, uid, now, true);
         -EPERM
     } else {
-        emit(hook, verdict::AUDIT_WOULD_REFUSE, hit, dentry, &culprit, uid, now, true);
+        emit(hook, verdict::AUDIT_WOULD_REFUSE, hit, dentry, &culprit, ckind, uid, now, true);
         0
     }
 }
@@ -274,6 +282,7 @@ fn emit(
     hit: &Hit,
     dentry: u64,
     culprit: &phylax_bpf_abi::FileId,
+    ckind: u8,
     uid: u32,
     now: u64,
     limited: bool,
@@ -317,7 +326,8 @@ fn emit(
         target_ino: hit.ino,
         culprit: *culprit,
         name_len: 0,
-        pad1: [0; 7],
+        culprit_kind: ckind,
+        pad1: [0; 6],
         name: [0; 64],
     };
     if let Some(name_ptr) = dentry

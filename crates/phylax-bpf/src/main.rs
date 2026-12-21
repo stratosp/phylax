@@ -22,6 +22,7 @@ mod judge;
 mod kread;
 mod maps;
 mod offsets;
+mod trust;
 
 use aya_ebpf::{macros::lsm, programs::LsmContext};
 use judge::{Hit, current_mode};
@@ -281,6 +282,42 @@ pub fn move_mount(ctx: LsmContext) -> i32 {
         Some(dentry) => on_existing(hook::MOVE_MOUNT, dentry, true),
         None => 0,
     }
+}
+
+/// `task_alloc`: a new task starts as a copy of its parent's trust. Never fails a fork.
+#[lsm(hook = "task_alloc")]
+pub fn task_alloc(ctx: LsmContext) -> i32 {
+    trust::on_alloc(ctx.arg(0));
+    0
+}
+
+/// `task_free`: the trust record goes with the task.
+#[lsm(hook = "task_free")]
+pub fn task_free(ctx: LsmContext) -> i32 {
+    trust::on_free(ctx.arg(0));
+    0
+}
+
+/// `bprm_check_security`: judges each stage of an exec. It never refuses one: untrusted
+/// programs run, they just cannot write the blocked tier.
+#[lsm(hook = "bprm_check_security")]
+pub fn bprm_check_security(ctx: LsmContext) -> i32 {
+    trust::on_check(ctx.arg(0));
+    0
+}
+
+/// `bprm_committed_creds`: the exec happened, so the state judged for it takes effect.
+#[lsm(hook = "bprm_committed_creds")]
+pub fn bprm_committed_creds(_ctx: LsmContext) -> i32 {
+    trust::on_commit();
+    0
+}
+
+/// `ptrace_access_check`: an untrusted task reaching into another process taints it.
+#[lsm(hook = "ptrace_access_check")]
+pub fn ptrace_access_check(ctx: LsmContext) -> i32 {
+    trust::on_ptrace(ctx.arg(0), ctx.arg(1));
+    0
 }
 
 // SAFETY: the kernel looks for the licence string in the section named `license`; the symbol

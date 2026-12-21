@@ -6,7 +6,8 @@ use aya_ebpf::{
     maps::{Array, HashMap, LruHashMap, PerCpuArray, RingBuf},
 };
 use phylax_bpf_abi::{
-    AllowKey, AllowVal, CFG_LEN, MissingKey, RecentKey, WatchKey, WatchVal,
+    AllowKey, AllowVal, CFG_LEN, ExecKey, ExecVal, MissingKey, RecentKey, SeedKey, TaskRecord,
+    TaskState, WatchKey, WatchVal,
 };
 
 /// Settings. Index [`phylax_bpf_abi::CFG_MODE`] is the protection mode; zero is "off".
@@ -38,6 +39,31 @@ pub static RECENT: LruHashMap<RecentKey, u64> = LruHashMap::with_max_entries(102
 /// Events for `phylaxd`: 256 KiB, about 2,000 records.
 #[map]
 pub static EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+
+/// `BPF_F_NO_PREALLOC`: allocate entries when they are added, not when the map is created.
+const NO_PREALLOC: u32 = 1;
+
+/// The trust of every task the programs have seen, by `task_struct` address (ADR 0007
+/// section 1). `task_alloc` adds a child with its parent's state and `task_free` removes it, so
+/// a reused address cannot inherit an old record; a task with no record is untrusted for the
+/// blocked tier. If the map is full an insert fails and the task stays without a record, which
+/// also fails closed.
+#[map]
+pub static TASKS: HashMap<u64, TaskRecord> = HashMap::with_max_entries(32768, NO_PREALLOC);
+
+/// Executables that count as package files, by device and inode; `phylaxd` fills it.
+#[map]
+pub static TRUSTED_EXEC: HashMap<ExecKey, ExecVal> =
+    HashMap::with_max_entries(65536, NO_PREALLOC);
+
+/// States for processes that existed before the programs attached, by thread group id and
+/// start time. A task with no record adopts its entry the first time it needs one.
+#[map]
+pub static SEED: HashMap<SeedKey, TaskState> = HashMap::with_max_entries(8192, NO_PREALLOC);
+
+/// One record per CPU to build new `TASKS` entries in (see `trust::scratch`).
+#[map]
+pub static SCRATCH: PerCpuArray<TaskRecord> = PerCpuArray::with_max_entries(1, 0);
 
 /// Counters, one slot each, summed over CPUs by the reader.
 #[map]

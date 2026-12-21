@@ -33,6 +33,9 @@ pub mod mode {
 
 /// Index of the mode in the `CONFIG` array.
 pub const CFG_MODE: u32 = 0;
+/// Index in `CONFIG` of the pacman window: non-zero while a package transaction is open (ADR 0007
+/// section 7). Tasks flagged [`task_flag::PACMAN`] may write the blocked tier while it is.
+pub const CFG_PACMAN: u32 = 1;
 /// Number of entries in the `CONFIG` array.
 pub const CFG_LEN: u32 = 4;
 
@@ -111,6 +114,16 @@ pub mod hook {
     pub const SB_MOUNT: u8 = 18;
     /// `move_mount`.
     pub const MOVE_MOUNT: u8 = 19;
+    /// `task_alloc`: a new task inherits its parent's trust record.
+    pub const TASK_ALLOC: u8 = 20;
+    /// `task_free`: the record goes with the task.
+    pub const TASK_FREE: u8 = 21;
+    /// `bprm_check_security`: one stage of an exec is judged.
+    pub const BPRM_CHECK_SECURITY: u8 = 22;
+    /// `bprm_committed_creds`: the exec happened; the judged state becomes current.
+    pub const BPRM_COMMITTED_CREDS: u8 = 23;
+    /// `ptrace_access_check`: a tracer or memory writer taints its target.
+    pub const PTRACE_ACCESS_CHECK: u8 = 24;
 
     /// Every hook with the name of the BPF program that implements it, which is also the
     /// kernel LSM hook name. `required` is false for hooks that older kernels lack.
@@ -134,6 +147,11 @@ pub mod hook {
         (FILE_TRUNCATE, "file_truncate", false),
         (SB_MOUNT, "sb_mount", true),
         (MOVE_MOUNT, "move_mount", true),
+        (TASK_ALLOC, "task_alloc", true),
+        (TASK_FREE, "task_free", true),
+        (BPRM_CHECK_SECURITY, "bprm_check_security", true),
+        (BPRM_COMMITTED_CREDS, "bprm_committed_creds", true),
+        (PTRACE_ACCESS_CHECK, "ptrace_access_check", true),
     ];
 }
 
@@ -145,6 +163,123 @@ pub mod verdict {
     pub const ALLOWED_BY_RULE: u8 = 2;
     /// Would have been refused, but the mode is audit.
     pub const AUDIT_WOULD_REFUSE: u8 = 3;
+    /// Allowed because the writer descends from a package transaction that is open.
+    pub const ALLOWED_PACMAN: u8 = 4;
+}
+
+/// Whether a task is trusted, in [`TaskState::trust`] (ADR 0007 section 1).
+pub mod trust {
+    /// No decision yet (a task that existed before the programs attached and was not seeded).
+    /// Treated as untrusted for the blocked tier: fail closed.
+    pub const UNKNOWN: u8 = 0;
+    /// Every program in the chain is a package file, run the way the rules allow.
+    pub const TRUSTED: u8 = 1;
+    /// Something in the chain is not.
+    pub const UNTRUSTED: u8 = 2;
+}
+
+/// Bits of [`TaskState::flags`].
+pub mod task_flag {
+    /// Descends from `pacman` run by a trusted chain.
+    pub const PACMAN: u8 = 1;
+    /// Descends from a broker (a service that writes on behalf of others).
+    pub const BROKER: u8 = 2;
+    /// Descends from a terminal emulator or login program: an interactive shell may be trusted.
+    pub const TERMINAL: u8 = 4;
+    /// This task is an interactive shell that was trusted by that rule.
+    pub const INTERACTIVE: u8 = 8;
+    /// A shebang script has been seen and not yet judged: [`TaskState::script`] names it.
+    pub const SCRIPT_PENDING: u8 = 16;
+    /// The pending script is in the trusted set.
+    pub const SCRIPT_TRUSTED: u8 = 32;
+    /// Something untrusted wrote into this process's memory or traced it (ADR 0007 case 23).
+    pub const TAINTED: u8 = 64;
+}
+
+/// Bits of [`ExecVal::flags`]: what a trusted executable is.
+pub mod exec_flag {
+    /// A shell or interpreter: trusted only with a trusted script, or interactively.
+    pub const INTERP: u32 = 1;
+    /// `env`: passes the script it was started for to its next exec.
+    pub const TRAMPOLINE: u32 = 2;
+    /// A broker.
+    pub const BROKER: u32 = 4;
+    /// A terminal emulator or login program.
+    pub const TERMINAL: u32 = 8;
+    /// `pacman` and the programs it runs as part of a transaction.
+    pub const PACMAN: u32 = 16;
+}
+
+/// What the culprit in a record or event is, in [`TaskState::culprit_kind`].
+pub mod culprit_kind {
+    /// No untrusted program (or not known).
+    pub const NONE: u8 = 0;
+    /// An executable that is not in the trusted set.
+    pub const EXECUTABLE: u8 = 1;
+    /// A shebang script that is not in the trusted set.
+    pub const SCRIPT: u8 = 2;
+    /// An interpreter run without a trusted script (`bash -c`, `python x.py`).
+    pub const INTERPRETER: u8 = 3;
+}
+
+/// Key of `TRUSTED_EXEC`: the device and inode of a trusted executable. The same layout as
+/// [`WatchKey`].
+pub type ExecKey = WatchKey;
+
+/// Value of `TRUSTED_EXEC`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct ExecVal {
+    /// [`exec_flag`] bits.
+    pub flags: u32,
+    /// The inode generation the entry is for, or zero for "not recorded": user space cannot
+    /// read `i_generation` safely, so entries from the package database carry zero and the
+    /// kernel's own owner, mode and link-count checks stand in for it.
+    pub generation: u32,
+}
+
+/// Key of `SEED`: a process that existed before the programs attached, identified by its thread
+/// group id and its start time, so a reused pid does not match (T02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct SeedKey {
+    /// Thread group id.
+    pub tgid: u32,
+    /// Always zero.
+    pub pad: u32,
+    /// The leader's start time in clock ticks since boot (field 22 of `/proc/<pid>/stat`).
+    pub start_ticks: u64,
+}
+
+/// The trust of one task (ADR 0007 section 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct TaskState {
+    /// [`trust`].
+    pub trust: u8,
+    /// [`task_flag`] bits.
+    pub flags: u8,
+    /// [`culprit_kind`].
+    pub culprit_kind: u8,
+    /// Always zero.
+    pub pad: u8,
+    /// Always zero.
+    pub pad2: u32,
+    /// The first untrusted program in the chain.
+    pub culprit: FileId,
+    /// The shebang script seen at the first stage of an exec, while
+    /// [`task_flag::SCRIPT_PENDING`] is set.
+    pub script: FileId,
+}
+
+/// Value of `TASKS`: the state in force, and the state an exec in progress will commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct TaskRecord {
+    /// In force.
+    pub cur: TaskState,
+    /// Being computed by `bprm_check_security`; becomes `cur` in `bprm_committed_creds`.
+    pub next: TaskState,
 }
 
 /// A rule that is deleted by the kernel the first time it allows a write ("allow once").
@@ -291,8 +426,10 @@ pub struct Event {
     pub culprit: FileId,
     /// Bytes of `name` in use.
     pub name_len: u8,
+    /// [`culprit_kind`] of `culprit`.
+    pub culprit_kind: u8,
     /// Always zero.
-    pub pad1: [u8; 7],
+    pub pad1: [u8; 6],
     /// The first [`NAME_MAX_BYTES`] bytes of the file name, NUL padded.
     pub name: [u8; 64],
 }
@@ -300,6 +437,10 @@ pub struct Event {
 /// Converts the `st_dev` that `stat(2)` reports into the kernel's own `dev_t` encoding, which
 /// is what `super_block.s_dev` (and so every [`WatchKey::dev`]) holds. The two differ: the
 /// kernel packs 12 bits of major and 20 of minor, `stat` uses glibc's wider format.
+///
+/// It is only the right device where `stat` reports the super block's device. On btrfs
+/// subvolumes it does not (it reports the subvolume's own device); there the device must come
+/// from the mount's entry in `/proc/self/mountinfo` (`phylaxd`'s `bpf::devs`).
 #[must_use]
 #[allow(
     clippy::cast_possible_truncation,
@@ -502,6 +643,83 @@ impl AllowVal {
     }
 }
 
+impl ExecVal {
+    /// Size in bytes.
+    pub const SIZE: usize = 8;
+    /// The little-endian byte image the kernel sees.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; Self::SIZE] {
+        let mut out = [0; Self::SIZE];
+        put(&mut out, 0, self.flags.to_le_bytes());
+        put(&mut out, 4, self.generation.to_le_bytes());
+        out
+    }
+}
+
+impl SeedKey {
+    /// Size in bytes.
+    pub const SIZE: usize = 16;
+    /// The key for a process.
+    #[must_use]
+    pub const fn new(tgid: u32, start_ticks: u64) -> Self {
+        Self {
+            tgid,
+            pad: 0,
+            start_ticks,
+        }
+    }
+    /// The little-endian byte image the kernel sees.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; Self::SIZE] {
+        let mut out = [0; Self::SIZE];
+        put(&mut out, 0, self.tgid.to_le_bytes());
+        put(&mut out, 8, self.start_ticks.to_le_bytes());
+        out
+    }
+}
+
+impl TaskState {
+    /// Size in bytes.
+    pub const SIZE: usize = 88;
+    /// The little-endian byte image the kernel sees.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; Self::SIZE] {
+        let mut out = [0; Self::SIZE];
+        out[0] = self.trust;
+        out[1] = self.flags;
+        out[2] = self.culprit_kind;
+        put(&mut out, 8, self.culprit.to_bytes());
+        put(&mut out, 48, self.script.to_bytes());
+        out
+    }
+    /// Reads a state back from its byte image.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        Self {
+            trust: bytes[0],
+            flags: bytes[1],
+            culprit_kind: bytes[2],
+            pad: 0,
+            pad2: 0,
+            culprit: FileId::from_bytes(take(&bytes, 8)),
+            script: FileId::from_bytes(take(&bytes, 48)),
+        }
+    }
+}
+
+impl TaskRecord {
+    /// Size in bytes.
+    pub const SIZE: usize = 176;
+    /// Reads a record back from its byte image.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        Self {
+            cur: TaskState::from_bytes(take(&bytes, 0)),
+            next: TaskState::from_bytes(take(&bytes, 88)),
+        }
+    }
+}
+
 impl Event {
     /// Size in bytes.
     pub const SIZE: usize = 152;
@@ -525,7 +743,8 @@ impl Event {
             target_ino: u64::from_le_bytes(take(bytes, 32)),
             culprit: FileId::from_bytes(take(bytes, 40)),
             name_len: bytes[80],
-            pad1: [0; 7],
+            culprit_kind: bytes[81],
+            pad1: [0; 6],
             name: take(bytes, 88),
         })
     }
@@ -552,6 +771,10 @@ mod tests {
         assert_eq!(size_of::<AllowVal>(), AllowVal::SIZE);
         assert_eq!(size_of::<RecentKey>(), 24);
         assert_eq!(size_of::<Event>(), Event::SIZE);
+        assert_eq!(size_of::<ExecVal>(), ExecVal::SIZE);
+        assert_eq!(size_of::<SeedKey>(), SeedKey::SIZE);
+        assert_eq!(size_of::<TaskState>(), TaskState::SIZE);
+        assert_eq!(size_of::<TaskRecord>(), TaskRecord::SIZE);
     }
 
     #[test]
@@ -593,6 +816,22 @@ mod tests {
             ),
             (4, 8)
         );
+        assert_eq!(
+            (
+                offset_of!(TaskState, culprit),
+                offset_of!(TaskState, script),
+                offset_of!(TaskRecord, next)
+            ),
+            (8, 48, 88)
+        );
+        assert_eq!(
+            (
+                offset_of!(SeedKey, start_ticks),
+                offset_of!(ExecVal, generation)
+            ),
+            (8, 4)
+        );
+        assert_eq!(offset_of!(Event, culprit_kind), 81);
         assert_eq!(
             (offset_of!(RecentKey, watch_id), offset_of!(RecentKey, ino)),
             (4, 8)
@@ -710,6 +949,34 @@ mod tests {
                 assert_ne!(a.1, b.1);
             }
         }
-        assert_eq!(hook::ALL.len(), 19);
+        assert_eq!(hook::ALL.len(), 24);
+    }
+
+    #[test]
+    fn task_state_round_trips_through_its_byte_image() {
+        let id = |n: u64| FileId {
+            dev: 7,
+            generation: 3,
+            ino: n,
+            ctime_sec: -5,
+            ctime_nsec: 9,
+            pad: 0,
+            size: 1234,
+        };
+        let state = TaskState {
+            trust: trust::UNTRUSTED,
+            flags: task_flag::TERMINAL | task_flag::SCRIPT_PENDING,
+            culprit_kind: culprit_kind::SCRIPT,
+            pad: 0,
+            pad2: 0,
+            culprit: id(11),
+            script: id(22),
+        };
+        assert_eq!(TaskState::from_bytes(state.to_bytes()), state);
+        let mut image = [0u8; TaskRecord::SIZE];
+        image[..TaskState::SIZE].copy_from_slice(&state.to_bytes());
+        let record = TaskRecord::from_bytes(image);
+        assert_eq!(record.cur, state);
+        assert_eq!(record.next, TaskState::default());
     }
 }
