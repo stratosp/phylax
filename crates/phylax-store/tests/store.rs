@@ -58,14 +58,14 @@ fn query_i64(path: &Path, sql: &str) -> i64 {
 }
 
 #[test]
-fn fresh_open_creates_schema_v1_in_wal_mode() {
+fn fresh_open_creates_the_current_schema_in_wal_mode() {
     let dir = TempDir::new("fresh");
     let store = Store::open(dir.db()).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(SCHEMA_VERSION, 2);
     drop(store);
 
-    assert_eq!(query_i64(&dir.db(), "PRAGMA user_version"), 1);
+    assert_eq!(query_i64(&dir.db(), "PRAGMA user_version"), 2);
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -109,7 +109,7 @@ fn reopen_does_not_migrate_again_and_keeps_data() {
 }
 
 #[test]
-fn empty_v0_database_migrates_to_v1() {
+fn empty_v0_database_migrates_to_the_current_version() {
     let dir = TempDir::new("v0");
     // A database that exists but has never been migrated: user_version 0, no tables.
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
@@ -121,7 +121,7 @@ fn empty_v0_database_migrates_to_v1() {
     drop(conn);
 
     let store = Store::open(dir.db()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(store.latest_posture().unwrap(), None);
 }
 
@@ -279,8 +279,9 @@ fn baseline_and_event_tables_have_the_documented_columns() {
             "accepted_by"
         ]
     );
+    // The v1 columns keep their order; v2 appends (see tests/store_v2.rs for the full list).
     assert_eq!(
-        cols("event"),
+        cols("event")[..8],
         [
             "id",
             "ts",
