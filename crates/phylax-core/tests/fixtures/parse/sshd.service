@@ -1,0 +1,15 @@
+# A typical distribution unit.
+[Unit]
+Description=OpenSSH Daemon
+After=network.target
+
+[Service]
+Type=notify
+ExecStartPre=/usr/bin/sshd -t
+ExecStart=/usr/bin/sshd -D
+ExecReload=/usr/bin/sshd -t
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

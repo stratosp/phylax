@@ -2,6 +2,7 @@
 //! configuration model, event model and rules engine.
 
 pub mod config;
+pub mod parse;
 pub mod paths;
 pub mod roots;
 pub mod users;
