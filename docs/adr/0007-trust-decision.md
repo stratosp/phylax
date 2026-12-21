@@ -354,4 +354,10 @@ from the text above:
 7. **Not covered by tests here:** the interactive-shell row needs a pseudo-terminal, which the
    privileged tests cannot open without `unsafe`; the "not a terminal" half is tested, and the
    positive half is for audit-mode traffic on the owner's machine (section 9 item 4).
+8. **The device in every identity is the super block's `s_dev`, taken from `mountinfo`.** On
+   btrfs subvolumes, which CachyOS uses for `/` and `/home`, `stat` reports a per-subvolume
+   device that the kernel programs never see, so a `trusted_exec` or `watch` entry built from
+   `stat` would never match. `phylaxd` maps a path to the device of its mount in
+   `/proc/self/mountinfo` (`bpf::devs::Mounts`); found by the privileged tests on the owner's
+   machine.
 

@@ -394,9 +394,16 @@ mod tests {
         }
     }
 
+    /// The identity the kernel programs see: the mount's `s_dev` (not `stat`'s device, which
+    /// differs on btrfs subvolumes) and the inode number.
     fn ident(path: &Path) -> (u32, u64) {
         let m = fs::metadata(path).expect("fixture path exists");
-        (kernel_dev(m.dev()), m.ino())
+        let canonical = fs::canonicalize(path).expect("fixture path resolves");
+        let dev = super::super::devs::Mounts::read(Path::new("/proc"))
+            .ok()
+            .and_then(|mounts| mounts.kernel_dev(&canonical))
+            .unwrap_or_else(|| kernel_dev(m.dev()));
+        (dev, m.ino())
     }
 
     fn val(id: u32, kind: u8) -> WatchVal {
@@ -1004,7 +1011,9 @@ mod tests {
 
     #[test]
     fn records_die_with_their_tasks_so_a_reused_address_inherits_nothing() {
-        // T02: records are keyed by task address and removed in task_free.
+        // T02: records are keyed by task address and removed in task_free. `task_alloc` runs for
+        // every task on the machine, so other processes may add a few records meanwhile; what
+        // must not happen is one record left behind per child.
         with_fixture(|f| {
             let Some(truth) = bin("true") else { return };
             f.trust_self();
@@ -1013,17 +1022,18 @@ mod tests {
             for _ in 0..40 {
                 assert!(succeeded(&mut Command::new(&truth)));
             }
+            let allowed = baseline + 10;
             let mut left = f.hooks.task_records().unwrap().len();
             for _ in 0..30 {
-                if left <= baseline {
+                if left <= allowed {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 left = f.hooks.task_records().unwrap().len();
             }
             assert!(
-                left <= baseline,
-                "{left} records remain, expected {baseline}"
+                left <= allowed,
+                "{left} records after 40 children, {baseline} before"
             );
         });
     }

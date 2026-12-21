@@ -437,6 +437,10 @@ pub struct Event {
 /// Converts the `st_dev` that `stat(2)` reports into the kernel's own `dev_t` encoding, which
 /// is what `super_block.s_dev` (and so every [`WatchKey::dev`]) holds. The two differ: the
 /// kernel packs 12 bits of major and 20 of minor, `stat` uses glibc's wider format.
+///
+/// It is only the right device where `stat` reports the super block's device. On btrfs
+/// subvolumes it does not (it reports the subvolume's own device); there the device must come
+/// from the mount's entry in `/proc/self/mountinfo` (`phylaxd`'s `bpf::devs`).
 #[must_use]
 #[allow(
     clippy::cast_possible_truncation,
