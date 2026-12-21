@@ -1,0 +1,2 @@
+[Service]
+ExecStart=/usr/bin/python3 -c "print(1)"

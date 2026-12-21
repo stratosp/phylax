@@ -5,6 +5,7 @@ pub mod config;
 pub mod parse;
 pub mod paths;
 pub mod roots;
+pub mod rules;
 pub mod users;
 
 use std::fmt;
@@ -25,6 +26,34 @@ pub enum Severity {
     High,
     /// Almost never legitimate (for example any change to `ld.so.preload`).
     Critical,
+}
+
+impl Severity {
+    /// The lowercase name used in rules, logs and D-Bus replies.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+
+    /// The severity named `name` (lowercase, as [`Severity::as_str`] writes it).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Info,
+            Self::Low,
+            Self::Medium,
+            Self::High,
+            Self::Critical,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == name)
+    }
 }
 
 /// Traffic-light result of a posture check.

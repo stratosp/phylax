@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Updater
+Exec=/home/user/Downloads/updater --silent

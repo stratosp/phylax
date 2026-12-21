@@ -1,0 +1,135 @@
+# Persistence rules for the watched startup locations (ARCHITECTURE section 4A, step 5).
+# Format: crates/phylax-core/src/rules/mod.rs. Local rules in /etc/phylax/rules.d with the same
+# id replace these; `enabled: false` switches one off.
+rules:
+  - id: persist-exec-temp-dir
+    title: A service would run a program from a temporary or hidden folder
+    severity: high
+    reason: >-
+      This service would start {program}. That folder is a place any program can write to,
+      or one that hides from a normal file listing, which is where malware likes to live.
+    match:
+      all:
+        - is_unit: true
+        - any:
+            - exec_under: ["/tmp", "/var/tmp", "/dev/shm"]
+            - exec_hidden_dir: true
+
+  - id: persist-restart-always-unowned
+    title: A new service restarts itself forever and no package owns it
+    severity: high
+    reason: >-
+      The service file {path} keeps restarting its program, and no installed package put it
+      there, so it was created by something else.
+    match:
+      all:
+        - is_unit: true
+        - restart: ["always"]
+        - owned_by_package: false
+        - change: ["created", "modified"]
+
+  - id: persist-autostart-user-writable
+    title: A login item runs a program from a folder any program can write to
+    severity: medium
+    reason: >-
+      This login item would start {program}, from a folder that programs running as you can
+      change at any time.
+    applies_to:
+      paths: ["~/.config/autostart/*", "/etc/xdg/autostart/*"]
+    match:
+      all:
+        - is_desktop: true
+        - exec_user_writable: true
+
+  - id: persist-user-service-new
+    title: A new background service was added to your account
+    severity: medium
+    reason: >-
+      A new service file {path} was added for your account, and no package owns it. It can
+      start by itself when you log in.
+    applies_to:
+      paths: ["~/.config/systemd/user/*", "~/.local/share/systemd/user/*"]
+    match:
+      all:
+        - is_unit: true
+        - change: ["created"]
+        - owned_by_package: false
+
+  - id: persist-shell-download
+    title: A startup entry runs a downloaded script through a shell
+    severity: high
+    reason: >-
+      This entry runs {program} with a command line that downloads or pipes code, which is
+      how malware installs itself at every start.
+    match:
+      all:
+        - any:
+            - is_unit: true
+            - is_desktop: true
+        - exec_shell_inline: true
+        - command_contains: ["curl", "wget", "base64", "/dev/tcp/", "nc ", "mkfifo"]
+
+  - id: persist-profile-download
+    title: A shell startup file was changed to download or hide code
+    severity: high
+    reason: >-
+      A line was added to {path} that downloads code, or hides it, and runs it every time you
+      open a terminal or log in.
+    applies_to:
+      paths:
+        - "~/.bashrc"
+        - "~/.bash_profile"
+        - "~/.bash_login"
+        - "~/.profile"
+        - "~/.zshrc"
+        - "~/.zshenv"
+        - "~/.zprofile"
+        - "~/.zlogin"
+        - "~/.xprofile"
+        - "~/.config/fish/config.fish"
+        - "/etc/profile.d/*"
+        - "/etc/xprofile"
+    match:
+      added_line_contains: ["curl ", "wget ", "base64 -d", "base64 --decode", "/dev/tcp/", "nc -e", "mkfifo", "eval $(", "eval \"$("]
+
+  - id: persist-authorized-keys-added
+    title: A new key can now log in to your account
+    severity: high
+    reason: >-
+      A new line was added to {path}. Whoever holds that key can log in to your account over
+      SSH without a password.
+    applies_to:
+      paths: ["~/.ssh/authorized_keys"]
+    match:
+      has_added_lines: true
+
+  - id: persist-ld-preload
+    title: The system's preload list changed
+    severity: critical
+    reason: >-
+      {path} makes every program on the system load a library first. It is almost never
+      changed on a normal desktop, and rootkits use it to hide.
+    applies_to:
+      paths: ["/etc/ld.so.preload"]
+    match:
+      change: ["created", "modified", "deleted"]
+
+  - id: persist-critical-config-changed
+    title: A core security setting was changed
+    severity: high
+    reason: >-
+      {path} controls who can log in or gain administrator rights, and it changed. Only a
+      package update should do that.
+    applies_to:
+      critical: true
+    match:
+      change: ["created", "modified", "deleted"]
+
+  - id: persist-unreadable-entry
+    title: A startup entry is too large to check
+    severity: medium
+    reason: >-
+      {path} is too large or oddly formatted for Phylax to read safely, which real startup
+      entries almost never are.
+    match:
+      unparseable: true
