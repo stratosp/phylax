@@ -1,4 +1,6 @@
-//! Event sources for Phylax: the inotify watcher for persistence paths, the pacman
-//! transaction window (fed by alpm hooks) and the SUID/SGID sweep.
+//! Event sources for Phylax: the inotify watcher ([`watch`]), the pacman transaction window
+//! and the SUID/SGID sweep.
 //!
 //! Milestone: M1.
+
+pub mod watch;

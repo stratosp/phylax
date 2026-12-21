@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+inotify = { version = "0.11.5", default-features = false }
 phylax-core.workspace = true
 
 [lints]
