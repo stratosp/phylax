@@ -1,0 +1,2 @@
+ssh-ed25519 AAAAC3old user@old
+ssh-ed25519 AAAAC3new attacker@evil

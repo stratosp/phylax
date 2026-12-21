@@ -1,0 +1,3 @@
+# my shell
+export EDITOR=vim
+alias ll="ls -l"

