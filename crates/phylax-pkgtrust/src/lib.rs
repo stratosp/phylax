@@ -2,6 +2,7 @@
 //!
 //! Phylax does not analyse PKGBUILDs itself. This crate:
 //! - answers "which package owns this file?" from pacman's local database ([`PackageIndex`]);
+//! - tells foreign (AUR or local) packages from repository ones ([`SyncDatabases`]);
 //! - detects an installed AUR scanner (aur-scanner or pkgwatch) and reads its verdicts;
 //! - compares foreign packages (`pacman -Qm`) with community blocklists of known-malicious
 //!   AUR packages (the lists are fetched by the CLI, as the user, opt-in);
@@ -12,5 +13,8 @@
 
 mod index;
 mod parse;
+mod sync;
+mod tar;
 
 pub use index::{BuildReport, Error, Options, PackageIndex, PackageRef};
+pub use sync::{Problem, ProblemKind, SyncDatabases, SyncOptions, SyncPackage};
