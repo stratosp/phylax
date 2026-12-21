@@ -61,6 +61,10 @@ pub static TRUSTED_EXEC: HashMap<ExecKey, ExecVal> =
 #[map]
 pub static SEED: HashMap<SeedKey, TaskState> = HashMap::with_max_entries(8192, NO_PREALLOC);
 
+/// One record per CPU to build new `TASKS` entries in (see `trust::scratch`).
+#[map]
+pub static SCRATCH: PerCpuArray<TaskRecord> = PerCpuArray::with_max_entries(1, 0);
+
 /// Counters, one slot each, summed over CPUs by the reader.
 #[map]
 pub static COUNTERS: PerCpuArray<u64> = PerCpuArray::with_max_entries(4, 0);

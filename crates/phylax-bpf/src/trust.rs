@@ -18,7 +18,7 @@ use phylax_bpf_abi::{
 };
 
 use crate::kread::{self, file_id, identity, ptr_field, u32_at, u64_at};
-use crate::maps::{SEED, TASKS, TRUSTED_EXEC};
+use crate::maps::{SCRATCH, SEED, TASKS, TRUSTED_EXEC};
 use crate::offsets::{self as off, get};
 
 /// `/proc/<pid>/stat` counts start times in clock ticks of 10 ms (`USER_HZ` is 100 on every
@@ -109,36 +109,86 @@ pub fn current_record() -> *mut TaskRecord {
 /// `phylaxd` gave it one, otherwise unknown (untrusted for the blocked tier).
 #[inline(never)]
 fn adopt(task: u64) {
-    let mut record = TaskRecord::default();
+    let record = scratch();
+    if record.is_null() {
+        return;
+    }
+    // SAFETY: `record` is this CPU's scratch slot, a live map value for this program run.
+    let (cur, next) = unsafe { (&raw mut (*record).cur, &raw mut (*record).next) };
+    clear_state(cur);
+    clear_state(next);
     let tgid = (bpf_get_current_pid_tgid() >> 32) as u32;
     let started = ptr_field(task, &off::OFF_TASK_STRUCT_GROUP_LEADER)
         .and_then(|leader| u64_at(leader + get(&off::OFF_TASK_STRUCT_START_BOOTTIME)));
     if let Some(started) = started {
         let key = SeedKey::new(tgid, started / NS_PER_TICK);
         if let Some(seed) = SEED.get_ptr(&key) {
-            copy_state(&raw mut record.cur, seed);
-            copy_state(&raw mut record.next, seed);
+            copy_state(cur, seed);
+            copy_state(next, seed);
         }
     }
-    let _ = TASKS.insert(&task, &record, 0);
+    // SAFETY: as above; the helper copies the value out of the scratch slot.
+    let _ = TASKS.insert(&task, unsafe { &*record }, 0);
 }
+
+/// This CPU's scratch record, or null. New records are built here and copied into `TASKS`: a
+/// record on the stack would push the deepest call chain past the verifier's 512-byte limit.
+#[inline(always)]
+fn scratch() -> *mut TaskRecord {
+    match SCRATCH.get_ptr_mut(0) {
+        Some(slot) => slot,
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// Sets every field of `state` to zero (unknown, no flags, no culprit).
+#[inline(always)]
+fn clear_state(state: *mut TaskState) {
+    // SAFETY: `state` points into a live map value for this program run.
+    unsafe {
+        (*state).trust = trust::UNKNOWN;
+        (*state).flags = 0;
+        (*state).culprit_kind = culprit_kind::NONE;
+        copy_id(&raw mut (*state).culprit, &raw const ZERO_ID);
+        copy_id(&raw mut (*state).script, &raw const ZERO_ID);
+    }
+}
+
+/// An all-zero identity.
+static ZERO_ID: FileId = FileId {
+    dev: 0,
+    generation: 0,
+    ino: 0,
+    ctime_sec: 0,
+    ctime_nsec: 0,
+    pad: 0,
+    size: 0,
+};
 
 /// `task_alloc`: the new task starts as a copy of its parent (the current task).
 #[inline(never)]
 pub fn on_alloc(child: u64) {
     let parent = current_record();
-    let mut record = TaskRecord::default();
-    if !parent.is_null() {
-        // The child starts from the parent's state in force; a script waiting for an `env`
-        // exec belongs to that one exec, not to its children.
-        // SAFETY: `parent` is a live map value; `record` is a local.
-        unsafe {
-            copy_state(&raw mut record.cur, &raw const (*parent).cur);
-            record.cur.flags &= !(task_flag::SCRIPT_PENDING | task_flag::SCRIPT_TRUSTED);
-            copy_state(&raw mut record.next, &raw const record.cur);
-        }
+    // Built after `current_record`, which may itself use the scratch slot through `adopt`.
+    let record = scratch();
+    if record.is_null() {
+        return;
     }
-    let _ = TASKS.insert(&child, &record, 0);
+    // SAFETY: `record` is this CPU's scratch slot and `parent`, when not null, a live `TASKS`
+    // value, both valid for this program run.
+    unsafe {
+        let (cur, next) = (&raw mut (*record).cur, &raw mut (*record).next);
+        if parent.is_null() {
+            clear_state(cur);
+        } else {
+            // The child starts from the parent's state in force; a script waiting for an `env`
+            // exec belongs to that one exec, not to its children.
+            copy_state(cur, &raw const (*parent).cur);
+            (*cur).flags &= !(task_flag::SCRIPT_PENDING | task_flag::SCRIPT_TRUSTED);
+        }
+        copy_state(next, cur);
+        let _ = TASKS.insert(&child, &*record, 0);
+    }
 }
 
 /// `task_free`: the record goes with the task.
