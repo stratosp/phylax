@@ -1,6 +1,6 @@
 //! `phylax` command-line interface.
 //!
-//! Implemented so far: `status` and `posture`. Both ask the daemon first (system bus, or the
+//! Implemented so far: `status`, `posture` and `txn` (for the alpm hooks). The first two ask the daemon first (system bus, or the
 //! session bus with `--session-bus`) and run in this process with `--local` or when no
 //! daemon answers. Every other subcommand arrives with its milestone (see
 //! `docs/ARCHITECTURE.md`).
@@ -21,7 +21,7 @@ use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 use phylax_posture::{Context, asd};
 
-use cli::{Cli, Command};
+use cli::{Cli, Command, Step};
 use render::{EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE};
 use source::Bus;
 
@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Status) => status(&cli),
         Some(Command::Posture { asd }) => posture(&cli, asd),
+        Some(Command::Txn { step }) => txn(&cli, step),
     }
 }
 
@@ -103,6 +104,27 @@ fn posture(cli: &Cli, asd_only: bool) -> ExitCode {
         }
     }
     ExitCode::from(render::posture_exit_code(&resolved.value))
+}
+
+/// One call to the daemon for an alpm hook. Always exits 0: a stopped or broken Phylax must
+/// never stand in the way of `pacman -Syu` (T07).
+fn txn(cli: &Cli, step: Step) -> ExitCode {
+    let done = match bus(cli) {
+        Some(bus) => source::daemon_transaction(bus, step == Step::Begin),
+        None => Err(source::DaemonError::Failed("--local has no daemon".into())),
+    };
+    let warning = match done {
+        Ok(()) => None,
+        Err(source::DaemonError::Absent(_)) => Some("the daemon is not running".to_owned()),
+        Err(source::DaemonError::Failed(why)) => Some(why.replace('\n', " ")),
+    };
+    if let Some(why) = warning {
+        eprintln!(
+            "phylax: warning: {why}; changes made during this transaction are not \
+             attributed to pacman"
+        );
+    }
+    ExitCode::from(EXIT_OK)
 }
 
 /// Reports an error that stops the command and exits 3.

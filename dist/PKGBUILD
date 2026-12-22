@@ -69,6 +69,7 @@ package() {
     install -Dm644 dist/dbus/io.github.stratosp.Phylax1.Action.service \
         -t "$pkgdir/usr/share/dbus-1/system-services"
     install -Dm644 dist/polkit/io.github.stratosp.phylax.policy -t "$pkgdir/usr/share/polkit-1/actions"
+    install -Dm644 dist/alpm-hooks/*.hook -t "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 dist/phylax.toml.example "$pkgdir/etc/phylax/phylax.toml"
     install -Dm644 dist/phylax.toml.example -t "$pkgdir/usr/share/doc/${pkgname%-git}"
     install -Dm644 README.md -t "$pkgdir/usr/share/doc/${pkgname%-git}"
