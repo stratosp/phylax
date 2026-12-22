@@ -4,12 +4,8 @@
 //! all (the visibility rule of the D-Bus contract)? Then [`decide`]: may they act at once,
 //! or must polkit ask them for a password first?
 
-use std::fs;
-
 use phylax_core::roots::Roots;
-
-/// The group that administers the machine.
-const ADMIN_GROUP: &str = "wheel";
+use phylax_core::users;
 
 /// Who is calling, as established from their **system bus name**, never a PID (T12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,14 +17,11 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// Looks up whether `uid` is in `wheel`, from `<etc>/passwd` and `<etc>/group`. A file that
-    /// cannot be read means "not an administrator".
+    /// Looks up whether `uid` is in `wheel` ([`users::is_admin`]).
     pub fn lookup(roots: &Roots, uid: u32) -> Self {
-        let passwd = fs::read_to_string(roots.etc.join("passwd")).unwrap_or_default();
-        let group = fs::read_to_string(roots.etc.join("group")).unwrap_or_default();
         Self {
             uid,
-            admin: is_admin(&passwd, &group, uid),
+            admin: users::is_admin(roots, uid),
         }
     }
 
@@ -37,27 +30,6 @@ impl Caller {
     pub fn may_see(self, event_uid: Option<u32>) -> bool {
         self.uid == 0 || self.admin || event_uid == Some(self.uid)
     }
-}
-
-fn is_admin(passwd: &str, group: &str, uid: u32) -> bool {
-    // passwd: name:x:uid:gid:…; several names may share a uid.
-    let users: Vec<(&str, &str)> = passwd
-        .lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            (f.get(2)?.parse::<u32>().ok()? == uid).then(|| (f[0], *f.get(3).unwrap_or(&"")))
-        })
-        .collect();
-    group.lines().any(|l| {
-        let f: Vec<&str> = l.split(':').collect();
-        let [name, _, gid, members] = f[..] else {
-            return false;
-        };
-        name == ADMIN_GROUP
-            && users
-                .iter()
-                .any(|(user, primary)| *primary == gid || members.split(',').any(|m| m == *user))
-    })
 }
 
 /// What the caller wants to do.
@@ -193,17 +165,5 @@ mod tests {
         assert!(!ALICE.may_see(None));
         assert!(ADMIN.may_see(SYSTEM) && ADMIN.may_see(ALICES));
         assert!(ROOT.may_see(None));
-    }
-
-    #[test]
-    fn wheel_membership_comes_from_either_file() {
-        let passwd = "a:x:1000:1000::/home/a:/bin/sh\nb:x:1001:998::/home/b:/bin/sh\n\
-                      c:x:1002:1002::/home/c:/bin/sh\n";
-        let group = "wheel:x:998:a,zed\nusers:x:100:c\nbroken line\n";
-        assert!(is_admin(passwd, group, 1000), "listed member");
-        assert!(is_admin(passwd, group, 1001), "primary group");
-        assert!(!is_admin(passwd, group, 1002));
-        assert!(!is_admin(passwd, group, 4242));
-        assert!(!is_admin("", group, 1000));
     }
 }

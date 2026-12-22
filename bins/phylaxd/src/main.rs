@@ -7,6 +7,7 @@
 mod bpf;
 mod cli;
 mod engine;
+mod events;
 mod monitor;
 mod service;
 
@@ -30,6 +31,7 @@ use zbus::object_server::SignalEmitter;
 
 use cli::Args;
 use engine::Engine;
+use events::Events;
 use monitor::{Monitor, Notice};
 use service::Service;
 
@@ -102,6 +104,8 @@ fn run(args: Args) -> Result<(), String> {
         None
     };
 
+    let events = Events::open(&roots, &db_path)
+        .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
     let engine = Arc::new(Engine::new(roots, config, store));
     if engine.posture_enabled() {
         engine
@@ -116,6 +120,7 @@ fn run(args: Args) -> Result<(), String> {
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
     runtime.block_on(serve(
         engine,
+        events,
         args.session_bus,
         Duration::from_secs(args.interval_secs),
         monitor,
@@ -182,6 +187,7 @@ fn start_monitor(
 /// SIGINT.
 async fn serve(
     engine: Arc<Engine>,
+    events: Events,
     session_bus: bool,
     period: Duration,
     persistence: Option<Persistence>,
@@ -201,7 +207,7 @@ async fn serve(
     // zbus records the first error while the builder is chained and returns it from build().
     let conn = builder
         .name(DAEMON_BUS_NAME)
-        .serve_at(DAEMON_OBJECT_PATH, Service::new(engine.clone()))
+        .serve_at(DAEMON_OBJECT_PATH, Service::new(engine.clone(), events))
         .build()
         .await
         .map_err(|e| format!("cannot own {DAEMON_BUS_NAME} on the {bus} bus: {e}"))?;
