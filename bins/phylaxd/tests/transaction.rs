@@ -1,5 +1,6 @@
 //! The transaction window over the bus: the real daemon, the real `/proc` caller check, and a
-//! copy of the shell called `pacman` to stand in for pacman running a hook (#62; T09, T10).
+//! copy of the shell installed as the tree's `/usr/bin/pacman` to stand in for pacman running
+//! a hook (#62; T09, T10).
 //!
 //! Needs a session bus and `busctl`; skipped without a bus unless `PHYLAX_REQUIRE_BUS` is set.
 
@@ -71,14 +72,18 @@ async fn a_pacman_hook_opens_the_window_and_nothing_else_can() {
         eprintln!("skipped: no session bus");
         return;
     };
-    let t = Tree(std::env::temp_dir().join(format!("phylaxd-txn-{}", std::process::id())));
-    let _ = fs::remove_dir_all(&t.0);
+    let dir = std::env::temp_dir().join(format!("phylaxd-txn-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    // `/proc/<pid>/exe` shows the resolved path.
+    let t = Tree(fs::canonicalize(dir).unwrap());
     for d in [
         "etc/systemd/system",
         "var/lib/pacman/local",
         "state",
         "root",
-        "bin",
+        "usr/bin",
+        "tmp",
     ] {
         fs::create_dir_all(t.0.join(d)).unwrap();
     }
@@ -86,8 +91,11 @@ async fn a_pacman_hook_opens_the_window_and_nothing_else_can() {
     t.write("var/lib/pacman/db.lck", "");
     // The caller check reads the real processes.
     symlink("/proc", t.0.join("proc")).unwrap();
-    let pacman = t.0.join("bin/pacman");
+    let pacman = t.0.join("usr/bin/pacman");
     fs::copy("/bin/sh", &pacman).unwrap();
+    // The right name in the wrong place.
+    let impostor = t.0.join("tmp/pacman");
+    fs::copy("/bin/sh", &impostor).unwrap();
 
     let _daemon = Daemon(
         Command::new(env!("CARGO_BIN_EXE_phylaxd"))
@@ -118,6 +126,7 @@ async fn a_pacman_hook_opens_the_window_and_nothing_else_can() {
     ] {
         assert_eq!(Failure::from_zbus(&e), Some(Failure::NotAuthorized), "{e}");
     }
+    assert!(!hook(&impostor, "BeginTransaction"), "only the name");
     assert!(!hook(&pacman, "EndTransaction"), "no window is open yet");
 
     assert!(hook(&pacman, "BeginTransaction"));

@@ -28,8 +28,12 @@ PrivateDevices=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes
 
-# Read every user's watched files, nothing more
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+# CAP_DAC_READ_SEARCH: read every user's watched files.
+# CAP_SYS_PTRACE: read the executable of the process that opens the pacman transaction window
+# (threat T09). It grants far more than that: a compromised daemon could write to other root
+# processes' memory and reach the real filesystem through /proc/<pid>/root, past the sandbox
+# below.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
 AmbientCapabilities=
 
 ProtectKernelTunables=yes

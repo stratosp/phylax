@@ -341,7 +341,8 @@ cookie stores or `~/.ssh`.
 - **Hardening (`phylaxd`):** `ProtectSystem=strict`, `ProtectHome=read-only`,
   `ReadWritePaths=/var/lib/phylax`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`,
   `SystemCallFilter=@system-service` (must still allow `bpf()`), capabilities
-  `CAP_DAC_READ_SEARCH` plus `CAP_BPF` and `CAP_PERFMON` for the blocking programs (ADR 0006:
+  `CAP_DAC_READ_SEARCH`, `CAP_SYS_PTRACE` (to check that the transaction window is opened by
+  pacman; it lets a compromised daemon act as unconfined root, see T09) plus `CAP_BPF` and `CAP_PERFMON` for the blocking programs (ADR 0006:
   `bpf` is in systemd's `@privileged` group, so the unit adds `bpf` back; the two capabilities
   are the verified minimum), `MemoryMax=64M`.
 - **Limits:** a process that already has root can disable any user-space tool. The goal
