@@ -38,6 +38,10 @@ pacman -Qii phylax-git | grep -E '^(Name|Version)'
 echo "--- start the daemon on the system bus and ask it"
 mkdir -p /run/dbus /var/lib/phylax
 dbus-uuidgen --ensure
+# In this container Arch's activation helper is root:root, so the bus (user dbus) could not
+# run it. Give it the usual group so that D-Bus activation can be tested without systemd.
+chown root:dbus /usr/lib/dbus-daemon-launch-helper
+chmod 4750 /usr/lib/dbus-daemon-launch-helper
 dbus-daemon --system --fork
 # The unit cannot run without systemd as PID 1, so run what ExecStart runs.
 /usr/bin/phylaxd --state-dir /var/lib/phylax &
