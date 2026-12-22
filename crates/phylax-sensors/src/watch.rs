@@ -336,6 +336,8 @@ fn desired(target: &Target) -> HashMap<PathBuf, Role> {
 }
 
 const MAX_DEPTH: u32 = 32;
+/// Most times [`State::settle`] looks again: more than the depth of any chain it can follow.
+const MAX_SETTLE_PASSES: u32 = MAX_DEPTH + 8;
 
 fn in_scope(target: &Target, path: &Path) -> bool {
     match target.scope {
@@ -435,6 +437,7 @@ impl State {
     /// Recomputes the watches of every target related to `path`.
     fn rearm(&mut self, path: &Path, shared: &Shared, announce: bool) {
         let mut touched: HashSet<PathBuf> = HashSet::new();
+        let mut related_to_path = Vec::new();
         for i in 0..self.targets.len() {
             if !related(&self.targets[i], path) {
                 continue;
@@ -443,8 +446,33 @@ impl State {
             touched.extend(self.wanted[i].keys().cloned());
             touched.extend(new.keys().cloned());
             self.wanted[i] = new;
+            related_to_path.push(i);
         }
         self.sync(&touched, shared, announce);
+        self.settle(&related_to_path, shared, announce);
+    }
+
+    /// Looks at the disk again after watches were added. A directory created between the
+    /// first look and its parent's watch sends no event, so this is the only way to find it;
+    /// one created later does send one. Repeats while it finds something new, a bounded number
+    /// of times so that a program creating directories without end cannot hold the reader.
+    fn settle(&mut self, targets: &[usize], shared: &Shared, announce: bool) {
+        for _ in 0..MAX_SETTLE_PASSES {
+            let mut found: HashSet<PathBuf> = HashSet::new();
+            for &i in targets {
+                let new = desired(&self.targets[i]);
+                if new == self.wanted[i] {
+                    continue;
+                }
+                found.extend(self.wanted[i].keys().cloned());
+                found.extend(new.keys().cloned());
+                self.wanted[i] = new;
+            }
+            if found.is_empty() {
+                return;
+            }
+            self.sync(&found, shared, announce);
+        }
     }
 }
 
@@ -503,6 +531,9 @@ impl Watcher {
             .cloned()
             .collect();
         state.sync(&all, &shared, false);
+        // What appeared while the watches were being set up is new: announce it.
+        let every: Vec<usize> = (0..state.targets.len()).collect();
+        state.settle(&every, &shared, true);
         let state = Arc::new(Mutex::new(state));
         let stop = Arc::new(AtomicBool::new(false));
 
