@@ -9,8 +9,10 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+blake3 = "1.8.9"
 inotify = { version = "0.11.5", default-features = false }
 phylax-core.workspace = true
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [lints]
 workspace = true

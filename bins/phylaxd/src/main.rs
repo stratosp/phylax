@@ -7,19 +7,22 @@
 mod bpf;
 mod cli;
 mod engine;
+mod monitor;
 mod service;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use phylax_core::config::Config;
 use phylax_core::roots::Roots;
 use phylax_dbus::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH};
+use phylax_sensors::watch::{Options, Watcher};
 use phylax_store::Store;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tracing::{error, info, warn};
 use zbus::connection;
@@ -27,6 +30,7 @@ use zbus::object_server::SignalEmitter;
 
 use cli::Args;
 use engine::Engine;
+use monitor::{Monitor, Notice};
 use service::Service;
 
 fn main() -> ExitCode {
@@ -88,6 +92,16 @@ fn run(args: Args) -> Result<(), String> {
     let store =
         Store::open(&db_path).map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
 
+    // The monitor is best effort: without it the posture checks still run.
+    let (notice_tx, notices) = mpsc::channel(256);
+    let monitor = if config.modules.persistence {
+        start_monitor(&roots, &config, &state_dir, &notice_tx)
+            .map_err(|e| warn!("the persistence monitor is off: {e}"))
+            .ok()
+    } else {
+        None
+    };
+
     let engine = Arc::new(Engine::new(roots, config, store));
     if engine.posture_enabled() {
         engine
@@ -104,12 +118,75 @@ fn run(args: Args) -> Result<(), String> {
         engine,
         args.session_bus,
         Duration::from_secs(args.interval_secs),
+        monitor,
+        notices,
     ))
+}
+
+/// The watcher, and the monitor its changes go to.
+struct Persistence {
+    monitor: Arc<Mutex<Monitor>>,
+    _watcher: Watcher,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Starts watching, then looks at everything once: what changed while the daemon was down
+/// becomes events, and nothing written between the two is missed.
+fn start_monitor(
+    roots: &Roots,
+    config: &Config,
+    state_dir: &std::path::Path,
+    notices: &mpsc::Sender<Notice>,
+) -> Result<Persistence, String> {
+    let (monitor, rules) = Monitor::new(roots, &config.watch, state_dir)?;
+    for p in &rules.problems {
+        warn!("rule file {}: {}", p.file.display(), p.message);
+    }
+    info!("{} persistence rules loaded", rules.loaded);
+    let targets = monitor.targets();
+    let monitor = Arc::new(Mutex::new(monitor));
+    // Held until the first scan is done, so reports wait for it.
+    let mut first = monitor.lock().unwrap_or_else(PoisonError::into_inner);
+    let watcher = {
+        let monitor = monitor.clone();
+        let notices = notices.clone();
+        Watcher::start(targets, Options::default(), move |report| {
+            let found = monitor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .report(report, now());
+            for n in found {
+                // A full channel only loses the announcement; the event is stored.
+                let _ = notices.try_send(n);
+            }
+        })
+        .map_err(|e| format!("cannot watch for changes: {e}"))?
+    };
+    for n in first.scan(now()) {
+        let _ = notices.try_send(n);
+    }
+    drop(first);
+    info!("watching {} directories", watcher.watch_count());
+    Ok(Persistence {
+        monitor,
+        _watcher: watcher,
+    })
 }
 
 /// Owns the bus name, serves requests and re-runs the checks every `period`, until SIGTERM or
 /// SIGINT.
-async fn serve(engine: Arc<Engine>, session_bus: bool, period: Duration) -> Result<(), String> {
+async fn serve(
+    engine: Arc<Engine>,
+    session_bus: bool,
+    period: Duration,
+    persistence: Option<Persistence>,
+    mut notices: mpsc::Receiver<Notice>,
+) -> Result<(), String> {
     let mut term =
         signal(SignalKind::terminate()).map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
     let mut int =
@@ -138,7 +215,12 @@ async fn serve(engine: Arc<Engine>, session_bus: bool, period: Duration) -> Resu
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            // A closed channel (monitor off) disables this branch.
+            Some(n) = notices.recv() => notify_event(&conn, &n).await,
             _ = timer.tick() => {
+                if let Some(p) = &persistence {
+                    p.monitor.lock().unwrap_or_else(PoisonError::into_inner).prune(now());
+                }
                 if engine.posture_enabled() {
                     match engine.run_posture(SystemTime::now()) {
                         Ok(_) => {
@@ -154,6 +236,7 @@ async fn serve(engine: Arc<Engine>, session_bus: bool, period: Duration) -> Resu
         }
     }
     info!("shutting down");
+    drop(persistence);
     drop(conn);
     Ok(())
 }
@@ -166,5 +249,16 @@ async fn notify_changed(conn: &zbus::Connection) {
     };
     if let Err(e) = result {
         warn!("cannot emit PostureChanged: {e}");
+    }
+}
+
+/// Emits `EventRaised`; a failure is logged, not fatal.
+async fn notify_event(conn: &zbus::Connection, n: &Notice) {
+    let result = match SignalEmitter::new(conn, DAEMON_OBJECT_PATH) {
+        Ok(emitter) => Service::event_raised(&emitter, n.id, n.severity, &n.title).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        warn!("cannot emit EventRaised: {e}");
     }
 }

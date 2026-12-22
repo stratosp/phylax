@@ -174,13 +174,57 @@ impl Store {
         Ok(rows)
     }
 
-    /// Sets an event's state. Returns whether the event exists.
+    /// The newest event for `path` still in state `new`, so that a repeated write by the same
+    /// program updates it instead of adding another (T17).
+    ///
+    /// # Errors
+    /// An SQLite error if the query fails.
+    pub fn open_event(
+        &self,
+        path: &str,
+        program: Option<&str>,
+    ) -> Result<Option<Event>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM event WHERE path = ?1 AND state = 'new' \
+                     AND program IS ?2 ORDER BY id DESC LIMIT 1"
+                ),
+                params![path, program],
+                from_row,
+            )
+            .optional()?)
+    }
+
+    /// Replaces what an unresolved event says after another write. Its earlier snapshot is
+    /// kept: it is the version to go back to. Returns whether an unresolved event had this id.
+    ///
+    /// # Errors
+    /// An SQLite error if the update fails.
+    pub fn update_open_event(&self, id: i64, e: &NewEvent) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE event SET ts = ?2, severity = ?3, summary = ?4, detail_json = ?5, \
+             package = ?6 WHERE id = ?1 AND state = 'new'",
+            params![
+                id,
+                to_sql_time(e.ts),
+                e.severity,
+                e.summary,
+                e.detail_json,
+                e.package
+            ],
+        )? == 1)
+    }
+
+    /// Moves an unresolved event to `state`. Returns whether it did: an unknown event, or
+    /// one already resolved, is left alone, and nothing goes back to `new`.
     ///
     /// # Errors
     /// An SQLite error if the update fails.
     pub fn set_event_state(&self, id: i64, state: &str) -> Result<bool, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE event SET state = ?2 WHERE id = ?1",
+            "UPDATE event SET state = ?2 WHERE id = ?1 AND state = 'new' AND ?2 <> 'new'",
             params![id, state],
         )? == 1)
     }

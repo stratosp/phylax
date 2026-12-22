@@ -14,9 +14,12 @@ clap = { version = "4", default-features = false, features = ["derive", "std", "
 phylax-bpf-abi.workspace = true
 phylax-core.workspace = true
 phylax-dbus.workspace = true
+phylax-pkgtrust.workspace = true
 phylax-posture.workspace = true
+phylax-sensors.workspace = true
 phylax-store.workspace = true
-tokio = { version = "1", features = ["rt", "time", "signal", "macros"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time", "signal", "macros", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 zbus = { version = "6.6", default-features = false, features = ["tokio", "service"] }
@@ -25,5 +28,6 @@ zbus = { version = "6.6", default-features = false, features = ["tokio", "servic
 workspace = true
 
 [dev-dependencies]
+blake3 = "1.8.9"
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -85,8 +85,8 @@ fn rule(key: AllowKey, scope: Scope) -> NewAllowRule {
 fn a_fresh_database_reaches_v2_with_the_new_tables() {
     let dir = TempDir::new("fresh");
     let store = Store::open(dir.db()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 2);
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(SCHEMA_VERSION, 3);
     drop(store);
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
     let cols = |table: &str| -> Vec<String> {
@@ -178,7 +178,7 @@ fn upgrading_a_v1_database_keeps_every_row() {
         .unwrap();
     }
     let store = Store::open(dir.db()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     assert_eq!(store.latest_posture().unwrap().unwrap().1.len(), 1);
     let old = store
         .get_event(7, Viewer::All)
@@ -862,4 +862,23 @@ fn a_poisoned_snapshot_name_in_the_database_reads_nothing() {
         .prune_events(10 * EVENT_RETENTION_SECS, &snaps)
         .unwrap();
     assert!(dir.0.join("keep").exists());
+}
+
+#[test]
+fn only_an_unresolved_event_changes_state_or_content() {
+    let dir = TempDir::new("states");
+    let store = Store::open(dir.db()).unwrap();
+    let e = event(10, "/etc/profile", Some(0));
+    let id = store.record_event(&e).unwrap();
+    let open = |s: &Store| s.open_event(&e.path, e.program.as_deref()).unwrap();
+    assert_eq!(open(&store).unwrap().id, id);
+    assert!(store.update_open_event(id, &e).unwrap());
+    assert!(!store.set_event_state(id, "new").unwrap());
+    assert!(store.set_event_state(id, "allowed").unwrap());
+    assert!(
+        !store.set_event_state(id, "reverted").unwrap(),
+        "already resolved"
+    );
+    assert!(!store.update_open_event(id, &e).unwrap());
+    assert!(open(&store).is_none());
 }
