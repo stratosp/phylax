@@ -9,11 +9,15 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+blake3 = "1.8.9"
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "suggestions"] }
 phylax-core.workspace = true
 phylax-dbus.workspace = true
 phylax-store.workspace = true
-tokio = { version = "1", features = ["rt", "time", "signal", "macros"] }
+# openat2 and friends without unsafe code (T14); already used by phylax-sensors.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 zbus = { version = "6.6", default-features = false, features = ["tokio", "service"] }
@@ -22,6 +26,7 @@ zbus = { version = "6.6", default-features = false, features = ["tokio", "servic
 workspace = true
 
 [dev-dependencies]
+blake3 = "1.8.9"
 phylax-dbus.workspace = true
 phylax-store.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -83,8 +83,9 @@ fi
 
 # The same for the helper, which D-Bus starts and which exits by itself when idle.
 unit=$action_unit
-for line in Type=dbus BusName=io.github.stratosp.Phylax1.Action CapabilityBoundingSet= \
-    PrivateNetwork=yes NoNewPrivileges=yes ProtectSystem=strict ProtectHome=read-only; do
+for line in Type=dbus BusName=io.github.stratosp.Phylax1.Action \
+    "CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_READ_SEARCH" \
+    PrivateNetwork=yes NoNewPrivileges=yes ProtectSystem=strict; do
     has "$line"
 done
 sed "s|^ExecStart=.*|ExecStart=$actiond|" "$unit" >"$work/phylax-actiond.service"
@@ -95,17 +96,37 @@ else
 fi
 if grep -i "unknown\|ignoring\|not a valid" <<<"$out"; then fail "systemd ignored a setting"; fi
 
-# The daemon's run above left a state.db for the helper to open.
+# An event for the helper to revert, so that its child process is traced too: a new file in
+# a user's home, owned by nobody's real account when this runs as root.
+owner=$(id -u)
+group=$(id -g)
+[ "$owner" = 0 ] && owner=1000 group=1000
+mkdir -p "$work/root/etc" "$work/root/home/u/.config/autostart"
+echo "u:x:$owner:$group::/home/u:/bin/sh" >"$work/root/etc/passwd"
+echo x >"$work/root/home/u/.config/autostart/x.desktop"
+[ "$(id -u)" = 0 ] && chown -R "$owner:$group" "$work/root/home/u"
+chmod 755 "$work" "$work/root" "$work/root/home"
+# The daemon's run above left a state.db.
+python3 - "$work/state/state.db" "$owner" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute(
+    "INSERT INTO event (id, ts, kind, path, severity, summary, detail_json, state, uid) "
+    "VALUES (1, 1, 'persistence', '/home/u/.config/autostart/x.desktop', 'low', 's', "
+    "'{\"existed\":false}', 'new', ?)", (int(sys.argv[2]),))
+db.commit()
+PY
 timeout 30 strace -f -qq -o "$work/trace-action" "$actiond" --session-bus \
-    --state-dir "$work/state" --idle-secs 3 >/dev/null 2>&1 &
+    --roots "$work/root" --state-dir "$work/state" --idle-secs 3 >/dev/null 2>&1 &
 tracer=$!
 for _ in $(seq 100); do
     busctl --user --no-pager status io.github.stratosp.Phylax1.Action >/dev/null 2>&1 && break
     sleep 0.1
 done
 busctl --user --no-pager call io.github.stratosp.Phylax1.Action \
-    /io/github/stratosp/Phylax1/Action io.github.stratosp.Phylax1.Action Revert t 1 >/dev/null 2>&1 || true
+    /io/github/stratosp/Phylax1/Action io.github.stratosp.Phylax1.Action Revert t 1 >/dev/null || fail "the helper did not revert"
 wait "$tracer" || fail "the helper did not exit cleanly when idle"
+[ ! -e "$work/root/home/u/.config/autostart/x.desktop" ] || fail "the file is still there"
 extra=$(sed -nE 's/^SystemCallFilter=([a-z0-9_ ]+)$/\1/p' "$unit" | tr ' ' '\n' | grep -v '^@' || true)
 { comm -23 "$work/allowed" "$work/denied"; echo "$extra"; } | sort -u >"$work/effective"
 sed -E 's/^[0-9]+ +//; s/\(.*//' "$work/trace-action" | grep -E '^[a-z0-9_]+$' | sort -u >"$work/used"

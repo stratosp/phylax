@@ -15,6 +15,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_m1.sql"),
     include_str!("../migrations/0003_seen.sql"),
+    include_str!("../migrations/0004_revert.sql"),
 ];
 
 /// Reads the database's schema version.

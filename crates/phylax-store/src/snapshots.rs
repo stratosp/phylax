@@ -18,6 +18,9 @@ use phylax_core::paths::WatchedPaths;
 /// The largest file kept, 64 KiB. Bigger files are not snapshotted.
 pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 
+/// The largest file [`Snapshots::keep`] takes, 16 MiB.
+pub const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
+
 /// A snapshot name: 32 hex digits.
 const NAME_LEN: usize = 32;
 
@@ -76,6 +79,25 @@ impl Snapshots {
                 "snapshots are limited to text files of at most 64 KiB",
             ));
         }
+        self.store(content)
+    }
+
+    /// Keeps a copy of something about to be removed (mode 0600), whatever it holds, up to
+    /// [`MAX_KEPT_BYTES`]. [`Snapshots::read`] does not return it if it is over 64 KiB.
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::InvalidInput`] if it is larger; otherwise the I/O error.
+    pub fn keep(&self, content: &[u8]) -> io::Result<String> {
+        if content.len() > MAX_KEPT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "too large to keep a copy of",
+            ));
+        }
+        self.store(content)
+    }
+
+    fn store(&self, content: &[u8]) -> io::Result<String> {
         for _ in 0..8 {
             let name = fresh_name();
             let opened = OpenOptions::new()

@@ -60,7 +60,6 @@ pub enum PolkitAction {
 
 impl PolkitAction {
     /// The action id.
-    #[cfg_attr(not(test), allow(dead_code))] // used by the polkit client
     pub fn id(self) -> &'static str {
         match self {
             Self::AllowHome => "io.github.stratosp.phylax.allow-home",

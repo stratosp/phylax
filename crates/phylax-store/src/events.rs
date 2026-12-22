@@ -229,6 +229,34 @@ impl Store {
         )? == 1)
     }
 
+    /// Marks an event reverted and records the copy kept of what was replaced or removed.
+    ///
+    /// # Errors
+    /// An SQLite error if the update fails.
+    pub fn set_reverted(&self, id: i64, removed: Option<&str>) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE event SET state = 'reverted', removed_snapshot = ?2 WHERE id = ?1",
+            params![id, removed],
+        )?;
+        Ok(())
+    }
+
+    /// The name of the copy [`Store::set_reverted`] recorded.
+    ///
+    /// # Errors
+    /// An SQLite error if the query fails.
+    pub fn removed_copy(&self, id: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT removed_snapshot FROM event WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Deletes events older than [`EVENT_RETENTION_SECS`] before `now`, with their pending
     /// approvals and their snapshot files. Returns how many events were deleted.
     ///
@@ -239,7 +267,12 @@ impl Store {
         let cutoff = to_sql_time(now.saturating_sub(EVENT_RETENTION_SECS));
         let names: Vec<String> = self
             .conn
-            .prepare("SELECT prev_snapshot FROM event WHERE ts < ?1 AND prev_snapshot IS NOT NULL")?
+            .prepare(
+                "SELECT prev_snapshot FROM event WHERE ts < ?1 AND prev_snapshot IS NOT NULL \
+                 UNION ALL \
+                 SELECT removed_snapshot FROM event \
+                 WHERE ts < ?1 AND removed_snapshot IS NOT NULL",
+            )?
             .query_map([cutoff], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         let deleted = self

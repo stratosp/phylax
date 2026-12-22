@@ -1,12 +1,14 @@
 //! Privileged action helper, D-Bus activated: the only Phylax process that may change the
 //! system, and it asks polkit first (threats T12, T13, T14). Exits after 60 seconds idle.
 //!
-//! Milestone: M1. This is the skeleton: the methods check who is asking and about what, then
-//! answer "not implemented" until Allow (#75) and Revert (#72) fill them in.
+//! Milestone: M1. Revert and Keep blocked work (#72); Allow and Unblock all answer "not
+//! implemented" until #75.
 
 mod authz;
+mod fsops;
 mod idle;
 mod polkit;
+mod revert;
 mod service;
 
 use std::path::PathBuf;
@@ -40,6 +42,11 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    // The helper's own child, doing one change as the file's owner.
+    if std::env::args().nth(1).as_deref() == Some(revert::CHILD_ARGUMENT) {
+        revert::child();
+        return ExitCode::SUCCESS;
+    }
     let args = Args::parse();
     tracing_subscriber::fmt()
         .with_target(false)

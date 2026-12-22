@@ -2,21 +2,26 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use phylax_core::roots::Roots;
 use phylax_dbus::{ALLOW_SCOPES, ContractError};
-use phylax_store::{Store, Viewer};
+use phylax_store::{Event, Snapshots, Store, StoreError, Viewer};
 use zbus::message::Header;
 use zbus::{Connection, fdo, interface};
 
 use crate::authz::{Caller, Operation, decide};
 use crate::idle::Activity;
+use crate::polkit::{Polkit, authorized};
+use crate::revert;
 
 /// Serves the helper interface.
 pub struct Service {
     roots: Roots,
     database: PathBuf,
     activity: Arc<Activity>,
+    /// Held while a file or an event is being changed.
+    acting: tokio::sync::Mutex<()>,
 }
 
 impl Service {
@@ -26,6 +31,7 @@ impl Service {
             roots,
             database,
             activity,
+            acting: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -47,37 +53,52 @@ impl Service {
         Ok(Caller::lookup(&self.roots, uid))
     }
 
-    /// The owner of the file an event is about, if the caller may know of the event at all.
-    /// An event that does not exist and one they may not see look the same.
-    fn event_owner(&self, caller: Caller, id: u64) -> Result<Option<u32>, ContractError> {
+    fn store(&self) -> Result<Store, ContractError> {
+        Store::open(&self.database).map_err(|e| {
+            tracing::error!("cannot open the database: {e}");
+            failure("cannot read the event database")
+        })
+    }
+
+    /// An event, if the caller may know of it at all. An event that does not exist and one
+    /// they may not see look the same.
+    fn event(&self, caller: Caller, id: u64) -> Result<Event, ContractError> {
         let unknown = || ContractError::UnknownEvent("no such event".into());
         // Opening would create a missing database; there are no events in that case.
         if !self.database.is_file() {
             return Err(unknown());
         }
-        let store = Store::open(&self.database).map_err(|e| {
-            tracing::error!("cannot open the database: {e}");
-            ContractError::ZBus(zbus::Error::Failure(
-                "cannot read the event database".into(),
-            ))
-        })?;
         let id = i64::try_from(id).map_err(|_| unknown())?;
-        let event = store
+        self.store()?
             .get_event(id, Viewer::All)
             .map_err(|e| {
                 tracing::error!("cannot read event {id}: {e}");
-                ContractError::ZBus(zbus::Error::Failure("cannot read the event".into()))
+                failure("cannot read the event")
             })?
-            .ok_or_else(unknown)?;
-        let owner = event.record.uid;
-        if caller.may_see(owner) {
-            Ok(owner)
-        } else {
-            Err(unknown())
-        }
+            .filter(|event| caller.may_see(event.record.uid))
+            .ok_or_else(unknown)
     }
 
-    async fn on_event(
+    async fn revert_event(&self, event: &Event) -> Result<(), ContractError> {
+        let refused = |e: String| {
+            tracing::warn!("event {} not reverted: {e}", event.id);
+            failure(&e)
+        };
+        let snapshots = Snapshots::open(self.database.with_file_name("snapshots"))
+            .map_err(|e| refused(format!("cannot open the snapshots: {e}")))?;
+        let done = revert::run(&self.roots, &snapshots, event)
+            .await
+            .map_err(refused)?;
+        revert::record(&self.store()?, &snapshots, event, &done).map_err(|e| {
+            refused(format!(
+                "the file was reverted, but that could not be recorded: {e}"
+            ))
+        })
+    }
+
+    /// Revert and Keep blocked: check the event, ask polkit if the caller needs to be asked,
+    /// then act, one at a time.
+    async fn resolve(
         &self,
         header: &Header<'_>,
         connection: &Connection,
@@ -86,16 +107,67 @@ impl Service {
     ) -> Result<(), ContractError> {
         let _busy = self.activity.start();
         let caller = self.caller(header, connection).await?;
-        let owner = self.event_owner(caller, id)?;
-        let decision = decide(caller, operation, owner);
-        // No prompt for something that cannot be done yet: asking for a password and then
-        // failing would teach people to type it for nothing.
-        tracing::info!(
-            "{operation:?} of event {id} by uid {}: {decision:?}; not implemented",
-            caller.uid
-        );
-        Err(not_implemented())
+        // Before any prompt: is there anything to do?
+        let event = self.event(caller, id)?;
+        can_resolve(&event, operation)?;
+        let sender = header
+            .sender()
+            .map_or_else(String::new, ToString::to_string);
+        let decision = decide(caller, operation, event.record.uid);
+        if !authorized(&Polkit(connection.clone()), &sender, decision).await {
+            return Err(ContractError::NotAuthorized("not authorized".into()));
+        }
+        let _one = self.acting.lock().await;
+        let event = self.event(caller, id)?;
+        can_resolve(&event, operation)?;
+        if operation == Operation::Revert {
+            self.revert_event(&event).await?;
+        } else {
+            keep_blocked(&self.store()?, event.id).map_err(|e| {
+                tracing::error!("cannot record the decision on event {id}: {e}");
+                failure("cannot record the decision")
+            })?;
+        }
+        tracing::info!("{operation:?} of event {id} by uid {}", caller.uid);
+        Ok(())
     }
+}
+
+/// Whether the operation means something for this event.
+fn can_resolve(event: &Event, operation: Operation) -> Result<(), ContractError> {
+    if event.record.state != "new" {
+        return Err(ContractError::AlreadyResolved(format!(
+            "this event is already {}",
+            event.record.state
+        )));
+    }
+    match (operation, event.record.blocked) {
+        (Operation::Revert, true) => Err(ContractError::InvalidArgument(
+            "the write was refused, so there is nothing to undo".into(),
+        )),
+        (Operation::KeepBlocked, false) => Err(ContractError::InvalidArgument(
+            "the write was not blocked; use Revert to undo it".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Records that a blocked write stays blocked. Nothing on disk changes.
+fn keep_blocked(store: &Store, event: i64) -> Result<(), StoreError> {
+    store.set_event_state(event, "kept-blocked")?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for pending in store.list_pending(Viewer::All)? {
+        if pending.event_id == event {
+            store.resolve_pending(pending.id, Viewer::All, "denied", now)?;
+        }
+    }
+    Ok(())
+}
+
+fn failure(message: &str) -> ContractError {
+    ContractError::ZBus(zbus::Error::Failure(message.to_owned()))
 }
 
 fn not_implemented() -> ContractError {
@@ -116,35 +188,43 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<(), ContractError> {
+        let _busy = self.activity.start();
         if !ALLOW_SCOPES.contains(&scope) {
-            let _busy = self.activity.start();
             return Err(ContractError::InvalidArgument(
                 "scope must be once or always".into(),
             ));
         }
-        self.on_event(&header, connection, Operation::Allow, event_id)
-            .await
+        let caller = self.caller(&header, connection).await?;
+        let owner = self.event(caller, event_id)?.record.uid;
+        // No prompt for something that cannot be done yet: asking for a password and then
+        // failing would teach people to type it for nothing.
+        let decision = decide(caller, Operation::Allow, owner);
+        tracing::info!(
+            "Allow of event {event_id} by uid {}: {decision:?}; not implemented",
+            caller.uid
+        );
+        Err(not_implemented())
     }
 
-    /// Restores the earlier version of the file an event is about (#72).
+    /// Restores the earlier version of the file an event is about.
     async fn revert(
         &self,
         event_id: u64,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<(), ContractError> {
-        self.on_event(&header, connection, Operation::Revert, event_id)
+        self.resolve(&header, connection, Operation::Revert, event_id)
             .await
     }
 
-    /// Keeps a blocked write blocked (#72).
+    /// Keeps a blocked write blocked.
     async fn keep_blocked(
         &self,
         event_id: u64,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<(), ContractError> {
-        self.on_event(&header, connection, Operation::KeepBlocked, event_id)
+        self.resolve(&header, connection, Operation::KeepBlocked, event_id)
             .await
     }
 

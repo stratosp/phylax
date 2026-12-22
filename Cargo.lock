@@ -593,10 +593,13 @@ dependencies = [
 name = "phylax-actiond"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "clap",
  "phylax-core",
  "phylax-dbus",
  "phylax-store",
+ "rustix",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

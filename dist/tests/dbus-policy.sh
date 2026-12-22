@@ -174,7 +174,40 @@ else
     status=1
 fi
 
-"$actiond" --state-dir "$work/state" --idle-secs 60 2>"$work/actiond.log" &
+# A small system for the helper to revert things in.
+root=$work/root
+mkdir -p "$root/etc" "$root/home/$plain" "$root/var/spool/cron"
+for u in "$plain" "$wheeler"; do
+    echo "$u:x:$(id -u "$u"):$(id -g "$u")::/home/$u:/bin/sh"
+done >"$root/etc/passwd"
+echo "wheel:x:$(getent group wheel | cut -d: -f3):$wheeler" >"$root/etc/group"
+chmod 755 "$root" "$root/home"
+echo evil >"$root/home/$plain/.bashrc"
+chown -R "$plain:$(id -gn "$plain")" "$root/home/$plain"
+chmod 700 "$root/home/$plain"
+# A user's crontab: owned by them, unreadable to others, in a directory only root writes.
+echo evil >"$root/var/spool/cron/$plain"
+chown "$plain:$(id -gn "$plain")" "$root/var/spool/cron/$plain"
+chmod 600 "$root/var/spool/cron/$plain"
+mkdir -p "$work/state/snapshots"
+good=0123456789abcdef0123456789abcdef
+echo good >"$work/state/snapshots/$good"
+python3 - "$work/state/state.db" "$(id -u "$plain")" "$(id -g "$plain")" "$plain" "$good" <<'PY'
+import json, sqlite3, sys
+db, uid, gid, name, snapshot = sys.argv[1:]
+with sqlite3.connect(db, timeout=10) as c:
+    for event, path, owner in [(101, f"/home/{name}/.bashrc", int(uid)),
+                               (102, f"/var/spool/cron/{name}", 0)]:
+        detail = {"existed": True,
+                  "previous": {"mode": 0o600, "uid": int(uid), "gid": int(gid)}}
+        c.execute("INSERT INTO event (id, ts, kind, path, severity, summary, detail_json, state,"
+                  " uid, blocked, prev_snapshot) VALUES (?, 1, 'persistence', ?, 'low', 's', ?,"
+                  " 'new', ?, 0, ?)", (event, path, json.dumps(detail), owner, snapshot))
+PY
+
+# With no more capabilities than the unit grants (run as root, so setpriv can drop the rest).
+setpriv --bounding-set=-all,+setuid,+setgid,+chown,+dac_read_search --inh-caps=-all -- \
+    "$actiond" --roots "$root" --state-dir "$work/state" --idle-secs 60 2>"$work/actiond.log" &
 pids+=($!)
 for _ in $(seq 100); do
     busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager status "$action" >/dev/null 2>&1 && break
@@ -191,4 +224,31 @@ else
     status=1
 fi
 
+# revert USER ID [GROUP]: what the helper says.
+revert() {
+    local user=$1 id=$2 groups=${3:+--groups=$3} out
+    if out=$(setpriv --reuid="$(id -u "$user")" --regid="$(id -g "$user")" "${groups:---clear-groups}" \
+        busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
+        "$action" /io/github/stratosp/Phylax1/Action "$action" Revert t "$id" 2>&1); then
+        echo ok
+    elif grep -qi "not authorized" <<<"$out"; then
+        echo refused
+    elif grep -q "no such event" <<<"$out"; then
+        echo unknown
+    else
+        echo "error: $out"
+    fi
+}
+# T13: only the owner acts on a home event at once; others need polkit (absent here), and an
+# ordinary user cannot even see a system event.
+expect "another account cannot revert a user's event" refused "$(revert "$wheeler" 101 "$wheel_gid")"
+expect "a user cannot revert a system event" unknown "$(revert "$plain" 102)"
+expect "the owner reverts their own event" ok "$(revert "$plain" 101)"
+expect "wheel reverts a system event" ok "$(revert "$wheeler" 102 "$wheel_gid")"
+for f in "$root/home/$plain/.bashrc" "$root/var/spool/cron/$plain"; do
+    expect "restored with content, owner and mode: ${f#"$root"}" "good $plain 600" \
+        "$(cat "$f") $(stat -c '%U %a' "$f")"
+done
+
+[ "$status" = 0 ] || cat "$work/actiond.log" >&2
 exit "$status"

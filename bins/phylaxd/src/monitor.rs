@@ -25,7 +25,7 @@ use phylax_core::users;
 use phylax_pkgtrust::{Options as IndexOptions, PackageIndex};
 use phylax_sensors::content::{self, Content};
 use phylax_sensors::watch::{Report, Target, targets_for};
-use phylax_store::{NewEvent, Seen, Snapshots, Store, StoreError};
+use phylax_store::{Event, FileMeta, NewEvent, Seen, Snapshots, Store, StoreError};
 use tracing::{debug, info, warn};
 
 use crate::transaction::{self, Before, Transaction};
@@ -64,6 +64,18 @@ fn review(verdict: &mut Verdict, scripts: &[String]) {
     );
 }
 
+/// Owner and mode from before the first write an event describes, for Revert (#72).
+fn previous_meta(open: Option<&Event>, seen: Option<&Seen>) -> serde_json::Value {
+    match open {
+        Some(event) => serde_json::from_str::<serde_json::Value>(&event.record.detail_json)
+            .map_or(serde_json::Value::Null, |d| d["previous"].clone()),
+        None => seen.and_then(|s| s.meta).map_or(
+            serde_json::Value::Null,
+            |m| serde_json::json!({ "mode": m.mode, "uid": m.uid, "gid": m.gid }),
+        ),
+    }
+}
+
 /// Where a change came from, in words.
 fn provenance(package: Option<&str>, scripts: &[String]) -> String {
     if !scripts.is_empty() {
@@ -77,6 +89,7 @@ fn provenance(package: Option<&str>, scripts: &[String]) -> String {
 
 /// What `content` found, or `None` if there is no file or link there.
 fn current(found: Content) -> Option<Current> {
+    let unread = matches!(found, Content::ForeignOwner { .. });
     let (blake3, bytes, link) = match found {
         Content::Missing | Content::NotAFile => return None,
         Content::Symlink { target, blake3 } => (blake3, Vec::new(), Some(target)),
@@ -87,6 +100,8 @@ fn current(found: Content) -> Option<Current> {
         blake3,
         bytes: Some(bytes),
         link,
+        meta: None,
+        unread,
     })
 }
 
@@ -130,6 +145,10 @@ struct Current {
     /// `None` if nothing is there.
     bytes: Option<Vec<u8>>,
     link: Option<PathBuf>,
+    /// Owner and mode of a regular file.
+    meta: Option<FileMeta>,
+    /// Another user's file in a home: it is not read, so there is no copy to go back to.
+    unread: bool,
 }
 
 /// A path whose content is new.
@@ -429,7 +448,17 @@ impl Monitor {
             }
         };
         match current(found) {
-            Some(current) => self.compare(&path, current, now),
+            Some(mut current) => {
+                current.meta = fs::symlink_metadata(file)
+                    .ok()
+                    .filter(fs::Metadata::is_file)
+                    .map(|m| FileMeta {
+                        mode: m.mode() & 0o7777,
+                        uid: m.uid(),
+                        gid: m.gid(),
+                    });
+                self.compare(&path, current, now)
+            }
             None => self.check_gone(&path, now),
         }
     }
@@ -448,7 +477,12 @@ impl Monitor {
         let (tier, critical) = (watched.tier, watched.critical);
         let owner = self.home_of(path);
         let seen = self.store.seen(path)?;
-        if seen.as_ref().is_some_and(|s| s.blake3 == current.blake3) {
+        if let Some(s) = seen.as_ref().filter(|s| s.blake3 == current.blake3) {
+            // Rows from before owner and mode were kept.
+            if s.meta.is_none() && current.meta.is_some() {
+                let meta = current.meta;
+                self.store.put_seen(path, &Seen { meta, ..s.clone() })?;
+            }
             return Ok(None);
         }
         let accepted = self.store.baseline_hash(path)?;
@@ -544,9 +578,11 @@ impl Monitor {
             .and_then(|e| Severity::parse(&e.record.severity));
         let worse = old_severity.is_none_or(|old| verdict.severity > old);
         let keep_old = old_severity.is_some_and(|old| old > verdict.severity);
+        let before = previous_meta(open.as_ref(), seen.as_ref());
         let detail = serde_json::json!({
             "change": entry.change.as_str(),
             "existed": existed,
+            "previous": before,
             "blake3": current.blake3,
             "rules": verdict.rules,
             "link": current.link.as_ref().map(|t| sanitise_for_display(&t.to_string_lossy())),
@@ -628,6 +664,8 @@ impl Monitor {
             blake3: String::new(),
             bytes: None,
             link: None,
+            meta: None,
+            unread: false,
         };
         Ok(self.compare(path, gone, now)?.or(notice))
     }
@@ -677,7 +715,7 @@ impl Monitor {
         match &current.bytes {
             None => self.store.remove_seen(path)?,
             Some(bytes) => {
-                let snapshot = if current.link.is_none() {
+                let snapshot = if current.link.is_none() && !current.unread {
                     self.snapshots.capture(&self.watched, path, bytes)?
                 } else {
                     None
@@ -687,6 +725,7 @@ impl Monitor {
                     &Seen {
                         blake3: current.blake3.clone(),
                         snapshot,
+                        meta: current.meta,
                     },
                 )?;
             }
@@ -703,7 +742,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use phylax_store::{Event, EventQuery, Viewer};
+    use phylax_store::{EventQuery, Viewer};
 
     use super::*;
 
@@ -1115,6 +1154,28 @@ mod tests {
         );
         install(&t, "signed", "pgp", true, &[]);
         assert_eq!(m.end(11).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_event_says_what_owner_and_mode_to_go_back_to() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let t = Tree::new();
+        let f = t.write(
+            "etc/systemd/system/a.service",
+            "[Service]\nExecStart=/usr/bin/true\n",
+        );
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut m = t.monitor();
+        // Two writes, the mode changed with the first: the event keeps what came before both.
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::write(&f, EVIL).unwrap();
+        m.check(&f, 10).unwrap();
+        fs::write(&f, "[Service]\nExecStart=/tmp/y\n").unwrap();
+        m.check(&f, 11).unwrap();
+        let detail: serde_json::Value =
+            serde_json::from_str(&events(&m)[0].record.detail_json).unwrap();
+        assert_eq!(detail["previous"]["mode"], 0o640);
     }
 
     #[test]

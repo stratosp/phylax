@@ -27,11 +27,11 @@ mod snapshots;
 pub use allow::{AllowKey, AllowRule, NewAllowRule, Scope};
 pub use approvals::{PendingApproval, Txn};
 pub use events::{EVENT_RETENTION_SECS, Event, EventQuery, NewEvent};
-pub use seen::Seen;
-pub use snapshots::{MAX_SNAPSHOT_BYTES, Snapshots};
+pub use seen::{FileMeta, Seen};
+pub use snapshots::{MAX_KEPT_BYTES, MAX_SNAPSHOT_BYTES, Snapshots};
 
 /// The schema version this build of the crate creates and understands.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Whose rows a caller may see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

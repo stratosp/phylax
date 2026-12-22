@@ -11,6 +11,19 @@ pub struct Seen {
     pub blake3: String,
     /// Snapshot of it, if it was text and small enough.
     pub snapshot: Option<String>,
+    /// Its owner and mode, if known.
+    pub meta: Option<FileMeta>,
+}
+
+/// Who owns a file and with which permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileMeta {
+    /// Permission bits.
+    pub mode: u32,
+    /// Owning user.
+    pub uid: u32,
+    /// Owning group.
+    pub gid: u32,
 }
 
 impl Store {
@@ -22,12 +35,16 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT blake3, snapshot FROM seen WHERE path = ?1",
+                "SELECT blake3, snapshot, mode, uid, gid FROM seen WHERE path = ?1",
                 [path],
                 |r| {
                     Ok(Seen {
                         blake3: r.get(0)?,
                         snapshot: r.get(1)?,
+                        meta: match (r.get(2)?, r.get(3)?, r.get(4)?) {
+                            (Some(mode), Some(uid), Some(gid)) => Some(FileMeta { mode, uid, gid }),
+                            _ => None,
+                        },
                     })
                 },
             )
@@ -40,8 +57,16 @@ impl Store {
     /// An SQLite error if the write fails.
     pub fn put_seen(&self, path: &str, seen: &Seen) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO seen (path, blake3, snapshot) VALUES (?1, ?2, ?3)",
-            params![path, seen.blake3, seen.snapshot],
+            "INSERT OR REPLACE INTO seen (path, blake3, snapshot, mode, uid, gid) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                path,
+                seen.blake3,
+                seen.snapshot,
+                seen.meta.map(|m| m.mode),
+                seen.meta.map(|m| m.uid),
+                seen.meta.map(|m| m.gid)
+            ],
         )?;
         Ok(())
     }
