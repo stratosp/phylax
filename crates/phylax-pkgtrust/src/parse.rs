@@ -35,7 +35,7 @@ pub(crate) fn name_and_version(desc: &[u8]) -> Option<(String, String)> {
 }
 
 /// A package name or version: UTF-8, short, no whitespace, control characters or `/`.
-fn field(bytes: &[u8]) -> Option<String> {
+pub(crate) fn field(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
     let ok = !text.is_empty()
         && text.len() <= MAX_FIELD
