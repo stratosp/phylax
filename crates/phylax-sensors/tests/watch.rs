@@ -5,7 +5,7 @@
 mod common;
 
 use std::fs;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{TempDir, changes, fast, run};
 use phylax_sensors::watch::{Kind, Options, Report, Scope, Target};
@@ -242,5 +242,29 @@ fn the_built_in_table_maps_to_targets() {
     // No duplicates.
     for (i, t) in targets.iter().enumerate() {
         assert!(!targets[i + 1..].contains(t), "{t:?} twice");
+    }
+}
+
+// A directory chain made all at once: the parts created between looking at the disk and adding
+// a watch send no event, and must still end up watched (T17 aside, this is a way past the
+// monitor: make `~/.config/autostart` and drop an entry in it).
+#[test]
+fn a_chain_created_at_once_is_watched_to_the_end() {
+    for round in 0..200 {
+        let t = TempDir::new("chain");
+        let dir = t.path().join("a/b/c/d/e/f/g/autostart");
+        let r = run(vec![Target::new(&dir, Scope::Tree)], fast());
+        // One watch per ancestor that exists now; the chain adds these eight.
+        let wanted = r.watcher.watch_count() + 8;
+        fs::create_dir_all(&dir).unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        while r.watcher.watch_count() < wanted && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            r.watcher.watch_count(),
+            wanted,
+            "round {round}: part of the chain is not watched"
+        );
     }
 }
