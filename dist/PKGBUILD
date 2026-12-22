@@ -8,7 +8,7 @@ pkgdesc='Persistence monitor and security posture checks for Arch Linux and Cach
 arch=('x86_64' 'aarch64')
 url='https://github.com/stratosp/phylax'
 license=('GPL-3.0-or-later')
-depends=('dbus' 'gcc-libs' 'glibc' 'systemd')
+depends=('polkit' 'dbus' 'gcc-libs' 'glibc' 'systemd')
 # bpf-linker and rust-src build the kernel-side BPF object (crates/phylax-bpf/README.md).
 makedepends=('bpf-linker' 'cargo' 'git' 'rust-src')
 provides=("${pkgname%-git}")
@@ -42,7 +42,7 @@ build() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     # --frozen is --locked plus --offline: the dependencies were fetched in prepare().
-    cargo build --frozen --release -p phylax -p phylaxd
+    cargo build --frozen --release -p phylax -p phylaxd -p phylax-actiond
     (cd crates/phylax-bpf && ./build.sh build)
 }
 
@@ -51,18 +51,24 @@ check() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     # The D-Bus tests skip themselves when there is no session bus, as in a build chroot.
-    cargo test --frozen --release -p phylax -p phylaxd -p phylax-core
+    cargo test --frozen --release -p phylax -p phylaxd -p phylax-actiond -p phylax-core
 }
 
 package() {
     cd "${pkgname%-git}"
     install -Dm755 target/release/phylax -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylaxd -t "$pkgdir/usr/bin"
+    install -Dm755 target/release/phylax-actiond -t "$pkgdir/usr/bin"
     install -Dm644 crates/phylax-bpf/target/bpfel-unknown-none/release/phylax-bpf \
         "$pkgdir/usr/lib/phylax/phylax-bpf.o"
     install -Dm644 rules/persistence/*.yaml -t "$pkgdir/usr/share/phylax/rules/persistence"
     install -Dm644 dist/systemd/phylaxd.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 dist/dbus/io.github.stratosp.Phylax1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
+    install -Dm644 dist/systemd/phylax-actiond.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 dist/dbus/io.github.stratosp.Phylax1.Action.conf -t "$pkgdir/usr/share/dbus-1/system.d"
+    install -Dm644 dist/dbus/io.github.stratosp.Phylax1.Action.service \
+        -t "$pkgdir/usr/share/dbus-1/system-services"
+    install -Dm644 dist/polkit/io.github.stratosp.phylax.policy -t "$pkgdir/usr/share/polkit-1/actions"
     install -Dm644 dist/phylax.toml.example "$pkgdir/etc/phylax/phylax.toml"
     install -Dm644 dist/phylax.toml.example -t "$pkgdir/usr/share/doc/${pkgname%-git}"
     install -Dm644 README.md -t "$pkgdir/usr/share/doc/${pkgname%-git}"

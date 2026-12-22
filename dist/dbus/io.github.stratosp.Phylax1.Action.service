@@ -1,0 +1,7 @@
+# D-Bus activation for phylax-actiond. Install as
+# /usr/share/dbus-1/system-services/io.github.stratosp.Phylax1.Action.service.
+[D-BUS Service]
+Name=io.github.stratosp.Phylax1.Action
+Exec=/usr/bin/phylax-actiond
+User=root
+SystemdService=phylax-actiond.service

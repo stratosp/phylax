@@ -1,0 +1,49 @@
+# Phylax privileged helper, started by D-Bus when a method is called; exits after 60 s idle.
+# Revert (#72) and Allow (#75) will need to open up exactly what they write to.
+[Unit]
+Description=Phylax privileged action helper
+Documentation=https://github.com/stratosp/phylax
+After=dbus.service
+Requires=dbus.socket
+
+[Service]
+Type=dbus
+BusName=io.github.stratosp.Phylax1.Action
+ExecStart=/usr/bin/phylax-actiond
+
+# Read-only system, writable state only
+StateDirectory=phylax
+StateDirectoryMode=0750
+UMask=0077
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/phylax
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# SQLite calls fchown() on the files it creates when it runs as root.
+SystemCallFilter=fchown
+
+MemoryMax=64M

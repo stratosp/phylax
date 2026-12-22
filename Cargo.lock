@@ -593,7 +593,14 @@ dependencies = [
 name = "phylax-actiond"
 version = "0.0.1"
 dependencies = [
+ "clap",
  "phylax-core",
+ "phylax-dbus",
+ "phylax-store",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

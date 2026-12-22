@@ -7,7 +7,7 @@
 # It is the check for `makepkg` + `namcap` + "install and ask the daemon" in issue #19.
 set -euo pipefail
 
-pacman -Syu --noconfirm --needed base-devel git namcap dbus cargo rust-src bpf-linker >/dev/null
+pacman -Syu --noconfirm --needed base-devel git namcap dbus polkit cargo rust-src bpf-linker >/dev/null
 git config --system --add safe.directory '*'
 
 useradd -m builder
@@ -38,6 +38,10 @@ pacman -Qii phylax-git | grep -E '^(Name|Version)'
 echo "--- start the daemon on the system bus and ask it"
 mkdir -p /run/dbus /var/lib/phylax
 dbus-uuidgen --ensure
+# In this container Arch's activation helper is root:root, so the bus (user dbus) could not
+# run it. Give it the usual group so that D-Bus activation can be tested without systemd.
+chown root:dbus /usr/lib/dbus-daemon-launch-helper
+chmod 4750 /usr/lib/dbus-daemon-launch-helper
 dbus-daemon --system --fork
 # The unit cannot run without systemd as PID 1, so run what ExecStart runs.
 /usr/bin/phylaxd --state-dir /var/lib/phylax &
@@ -47,3 +51,9 @@ for _ in $(seq 50); do
 done
 useradd -m tester
 runuser -u tester -- phylax status
+
+echo "--- D-Bus starts the helper when it is called"
+# There is no event 1, so "no such event" is the helper itself answering.
+out=$(runuser -u tester -- busctl --no-pager call io.github.stratosp.Phylax1.Action \
+    /io/github/stratosp/Phylax1/Action io.github.stratosp.Phylax1.Action Revert t 1 2>&1) || true
+grep -q "no such event" <<<"$out" || { echo "activation failed: $out" >&2; exit 1; }

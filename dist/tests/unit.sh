@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Static checks on dist/systemd/phylaxd.service: systemd accepts it, it has the settings the
-# issue requires, and the syscalls the daemon really makes pass its SystemCallFilter.
+# Checks dist/systemd/phylaxd.service and phylax-actiond.service: systemd accepts them, they
+# have the required settings, and the syscalls the binaries really make pass their
+# SystemCallFilter.
 #
 # Usage: dist/tests/unit.sh [path/to/phylaxd]   (needs systemd-analyze, strace)
 set -euo pipefail
@@ -9,6 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 dist=$(dirname "$here")
 phylaxd=${1:-$(dirname "$dist")/target/debug/phylaxd}
 unit=$dist/systemd/phylaxd.service
+actiond=$(dirname "$phylaxd")/phylax-actiond
+action_unit=$dist/systemd/phylax-actiond.service
 status=0
 
 fail() { echo "FAIL  $*" >&2; status=1; }
@@ -74,6 +77,41 @@ sed -E 's/^[0-9]+ +//; s/\(.*//' "$work/trace" | grep -E '^[a-z0-9_]+$' | sort -
 blocked=$(comm -23 "$work/used" "$work/effective" | tr '\n' ' ')
 if [ -z "$blocked" ]; then
     echo "ok    every syscall the daemon makes passes the filter ($(wc -l <"$work/used") used)"
+else
+    fail "the filter would block: $blocked"
+fi
+
+# The same for the helper, which D-Bus starts and which exits by itself when idle.
+unit=$action_unit
+for line in Type=dbus BusName=io.github.stratosp.Phylax1.Action CapabilityBoundingSet= \
+    PrivateNetwork=yes NoNewPrivileges=yes ProtectSystem=strict ProtectHome=read-only; do
+    has "$line"
+done
+sed "s|^ExecStart=.*|ExecStart=$actiond|" "$unit" >"$work/phylax-actiond.service"
+if out=$(systemd-analyze verify "$work/phylax-actiond.service" 2>&1); then
+    echo "ok    systemd-analyze verify (helper)"
+else
+    fail "systemd-analyze verify: $out"
+fi
+if grep -i "unknown\|ignoring\|not a valid" <<<"$out"; then fail "systemd ignored a setting"; fi
+
+# The daemon's run above left a state.db for the helper to open.
+timeout 30 strace -f -qq -o "$work/trace-action" "$actiond" --session-bus \
+    --state-dir "$work/state" --idle-secs 3 >/dev/null 2>&1 &
+tracer=$!
+for _ in $(seq 100); do
+    busctl --user --no-pager status io.github.stratosp.Phylax1.Action >/dev/null 2>&1 && break
+    sleep 0.1
+done
+busctl --user --no-pager call io.github.stratosp.Phylax1.Action \
+    /io/github/stratosp/Phylax1/Action io.github.stratosp.Phylax1.Action Revert t 1 >/dev/null 2>&1 || true
+wait "$tracer" || fail "the helper did not exit cleanly when idle"
+extra=$(sed -nE 's/^SystemCallFilter=([a-z0-9_ ]+)$/\1/p' "$unit" | tr ' ' '\n' | grep -v '^@' || true)
+{ comm -23 "$work/allowed" "$work/denied"; echo "$extra"; } | sort -u >"$work/effective"
+sed -E 's/^[0-9]+ +//; s/\(.*//' "$work/trace-action" | grep -E '^[a-z0-9_]+$' | sort -u >"$work/used"
+blocked=$(comm -23 "$work/used" "$work/effective" | tr '\n' ' ')
+if [ -z "$blocked" ]; then
+    echo "ok    every syscall the helper makes passes the filter ($(wc -l <"$work/used") used)"
 else
     fail "the filter would block: $blocked"
 fi

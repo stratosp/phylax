@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Checks the system-bus policy in dist/dbus against a private dbus-daemon.
+# Checks the system-bus policies in dist/dbus against a private dbus-daemon.
 #
 # Starts a throw-away bus that uses the shipped policy, runs the real `phylaxd` on it and
 # calls the daemon as three users: root (owns the name), an ordinary user (read-only
-# methods) and a member of `wheel` (may also refresh). Needs root, dbus-daemon, busctl,
-# useradd and a built `phylaxd` (cargo build -p phylaxd).
+# methods) and a member of `wheel` (may also refresh). Does the same for `phylax-actiond`,
+# whose methods anyone may call but whose name only root may own. Needs root, dbus-daemon, busctl,
+# useradd and both binaries built (cargo build -p phylaxd -p phylax-actiond).
 #
 # Usage: dist/tests/dbus-policy.sh [path/to/phylaxd]
 set -euo pipefail
@@ -13,10 +14,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 dist=$(dirname "$here")
 phylaxd=${1:-$(dirname "$dist")/target/debug/phylaxd}
 policy=$dist/dbus/io.github.stratosp.Phylax1.conf
+actiond=$(dirname "$phylaxd")/phylax-actiond
+action_policy=$dist/dbus/io.github.stratosp.Phylax1.Action.conf
 
 [ "$(id -u)" -eq 0 ] || { echo "must run as root (it creates two throw-away users)" >&2; exit 2; }
 [ -f "$policy" ] || { echo "FAIL: $policy is missing" >&2; exit 1; }
 [ -x "$phylaxd" ] || { echo "FAIL: $phylaxd is not built" >&2; exit 2; }
+[ -f "$action_policy" ] || { echo "FAIL: $action_policy is missing" >&2; exit 1; }
+[ -x "$actiond" ] || { echo "FAIL: $actiond is not built" >&2; exit 2; }
 
 work=$(mktemp -d)
 plain=phylaxt$$a
@@ -58,6 +63,7 @@ cat >"$work/bus.conf" <<CONF
     <allow send_destination="org.freedesktop.DBus"/>
   </policy>
   <include>$policy</include>
+  <include>$action_policy</include>
 </busconfig>
 CONF
 
@@ -120,6 +126,38 @@ if setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-group
     status=1
 else
     echo "ok    user cannot own the name"
+fi
+
+# phylax-actiond. First, while nobody owns its name, an ordinary user must be refused it.
+action=io.github.stratosp.Phylax1.Action
+if out=$(setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
+    busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
+    org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus RequestName su \
+    "$action" 0 2>&1); then
+    echo "FAIL  an ordinary user could own the helper's name" >&2
+    status=1
+elif grep -q "not allowed\|Access denied\|AccessDenied" <<<"$out"; then
+    echo "ok    user cannot own the helper's name"
+else
+    echo "FAIL  RequestName failed for another reason: $out" >&2
+    status=1
+fi
+
+"$actiond" --state-dir "$work/state" --idle-secs 60 2>"$work/actiond.log" &
+pids+=($!)
+for _ in $(seq 100); do
+    busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager status "$action" >/dev/null 2>&1 && break
+    sleep 0.1
+done
+# The call gets through the bus and the helper answers it: there is no event 1.
+out=$(setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
+    busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
+    "$action" /io/github/stratosp/Phylax1/Action "$action" Revert t 1 2>&1) || true
+if grep -q "no such event" <<<"$out"; then
+    echo "ok    user can call the helper"
+else
+    echo "FAIL  user calling the helper: $out" >&2
+    status=1
 fi
 
 exit "$status"
