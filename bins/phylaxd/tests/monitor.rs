@@ -93,6 +93,8 @@ async fn a_new_startup_unit_raises_an_event() {
         .unwrap();
     let args = signal.args().unwrap();
     assert_eq!(args.severity, "high");
+    // Broadcast to everyone, so no path at all (T15).
+    assert!(!args.summary.contains('/'), "{}", args.summary);
     assert!(
         !args.summary.contains("evil"),
         "no file names on the signal"

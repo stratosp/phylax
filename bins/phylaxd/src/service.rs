@@ -1,24 +1,26 @@
 //! The D-Bus object: `io.github.stratosp.Phylax1.Daemon` at `/io/github/stratosp/Phylax1`.
 
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
-use phylax_dbus::{PostureItem, StatusInfo};
-use zbus::fdo;
-use zbus::interface;
+use phylax_dbus::{EventInfo, PostureItem, StatusInfo};
+use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
+use zbus::{Connection, fdo, interface};
 
 use crate::engine::{Engine, EngineError};
+use crate::events::Events;
 
 /// Serves the daemon interface from an [`Engine`].
 pub struct Service {
     engine: Arc<Engine>,
+    events: Events,
 }
 
 impl Service {
-    /// A service answering from `engine`.
-    pub fn new(engine: Arc<Engine>) -> Self {
-        Self { engine }
+    /// A service answering from `engine` and `events`.
+    pub fn new(engine: Arc<Engine>, events: Events) -> Self {
+        Self { engine, events }
     }
 }
 
@@ -52,6 +54,25 @@ impl Service {
             .map_err(|e| failed(&e))?;
         Self::posture_changed(&emitter).await?;
         Ok(())
+    }
+
+    /// The events the caller may see, newest first ([`Events::list`]).
+    async fn list_events(
+        &self,
+        since: u64,
+        limit: u32,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<Vec<EventInfo>> {
+        // The bus says who holds the sender's name; a PID could be reused (T12).
+        let sender = header
+            .sender()
+            .ok_or_else(|| fdo::Error::AccessDenied("cannot tell who is calling".into()))?;
+        let uid = fdo::DBusProxy::new(connection)
+            .await?
+            .get_connection_unix_user(sender.clone().into())
+            .await?;
+        self.events.list(uid, since, limit, Instant::now())
     }
 
     /// Emitted when the posture results have changed.

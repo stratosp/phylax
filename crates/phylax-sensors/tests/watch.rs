@@ -36,12 +36,19 @@ fn a_modified_file_is_reported() {
 #[test]
 fn a_burst_is_one_change() {
     let t = TempDir::new("burst");
-    let r = run(vec![Target::new(t.path(), Scope::Dir)], fast());
+    // Wider than usual: a loaded CI runner can stall between writes for most of a second,
+    // and what is tested here is that they become one change, not how soon.
+    let opts = Options {
+        debounce: Duration::from_secs(2),
+        max_age: Duration::from_secs(30),
+        ..fast()
+    };
+    let r = run(vec![Target::new(t.path(), Scope::Dir)], opts);
     let f = t.path().join("burst");
     for i in 0..50 {
         fs::write(&f, format!("{i}")).unwrap();
     }
-    let reports = r.settle(QUIET);
+    let reports = r.settle(Duration::from_secs(4));
     assert_eq!(changes(&reports, &f).len(), 1, "{reports:?}");
 }
 

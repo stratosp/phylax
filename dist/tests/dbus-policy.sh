@@ -3,7 +3,7 @@
 #
 # Starts a throw-away bus that uses the shipped policy, runs the real `phylaxd` on it and
 # calls the daemon as three users: root (owns the name), an ordinary user (read-only
-# methods) and a member of `wheel` (may also refresh). Does the same for `phylax-actiond`,
+# methods, and only their own events) and a member of `wheel` (may also refresh). Does the same for `phylax-actiond`,
 # whose methods anyone may call but whose name only root may own. Needs root, dbus-daemon, busctl,
 # useradd and both binaries built (cargo build -p phylaxd -p phylax-actiond).
 #
@@ -117,6 +117,28 @@ expect "wheel can GetStatus" ok "$(call "$wheeler" GetStatus "$wheel_gid")"
 expect "wheel can RefreshPosture" ok "$(call "$wheeler" RefreshPosture "$wheel_gid")"
 expect "root can RefreshPosture" ok "$(call root RefreshPosture)"
 
+# ListEvents with real users: each sees their own events, wheel also the system ones.
+python3 - "$work/state/state.db" "$(id -u "$plain")" "$(id -u "$wheeler")" <<'PY'
+import sqlite3, sys
+db, plain, wheeler = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with sqlite3.connect(db, timeout=10) as c:
+    for path, uid in [("/t/plain", plain), ("/t/wheeler", wheeler), ("/t/system", 0)]:
+        c.execute("INSERT INTO event (ts, kind, path, severity, summary, detail_json, state, uid,"
+                  " blocked) VALUES (1, 'persistence', ?, 'low', 's', '{}', 'new', ?, 0)", (path, uid))
+PY
+# seen USER [GROUP]: the test paths ListEvents returns to them.
+seen() {
+    local user=$1 groups=${2:+--groups=$2}
+    setpriv --reuid="$(id -u "$user")" --regid="$(id -g "$user")" "${groups:---clear-groups}" \
+        busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
+        io.github.stratosp.Phylax1 /io/github/stratosp/Phylax1 \
+        io.github.stratosp.Phylax1.Daemon ListEvents tu 0 0 2>&1 |
+        grep -o '/t/[a-z]*' | sort | tr '\n' ' '
+}
+expect "user sees only their own events" "/t/plain " "$(seen "$plain")"
+expect "wheel sees their own and system events" "/t/system /t/wheeler " "$(seen "$wheeler" "$wheel_gid")"
+expect "root sees every event" "/t/plain /t/system /t/wheeler " "$(seen root)"
+
 # An ordinary user must not be able to take the name over.
 if setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
     busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager --user=false call \
@@ -149,10 +171,10 @@ for _ in $(seq 100); do
     busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager status "$action" >/dev/null 2>&1 && break
     sleep 0.1
 done
-# The call gets through the bus and the helper answers it: there is no event 1.
+# The call gets through the bus and the helper answers it: there is no such event.
 out=$(setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
     busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
-    "$action" /io/github/stratosp/Phylax1/Action "$action" Revert t 1 2>&1) || true
+    "$action" /io/github/stratosp/Phylax1/Action "$action" Revert t 999999 2>&1) || true
 if grep -q "no such event" <<<"$out"; then
     echo "ok    user can call the helper"
 else
