@@ -24,8 +24,9 @@
 //!
 //! # Limits of the name check
 //!
-//! Like `pacman -Qm`, this compares names only: a locally built package that reuses a
-//! repository package's name is not reported as foreign.
+//! Like `pacman -Qm`, [`SyncDatabases::is_foreign`] compares names only: a locally built
+//! package that reuses a repository package's name is not reported as foreign. Use
+//! [`SyncDatabases::scriptlets_trusted`] to decide trust.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek};
@@ -37,15 +38,17 @@ use flate2::read::MultiGzDecoder;
 use phylax_core::roots::Roots;
 use ruzstd::decoding::StreamingDecoder;
 
-use crate::Error;
 use crate::parse;
 use crate::tar::{self, TarError};
+use crate::{Error, PackageRef};
 
 /// Most configuration files followed through `Include`.
 const MAX_CONF_FILES: usize = 128;
 const MAX_CONF_BYTES: u64 = 256 << 10;
 const MAX_INCLUDE_DEPTH: u32 = 4;
 const MAX_REPOS: usize = 64;
+/// Largest local `desc` file read.
+const MAX_DESC_BYTES: u64 = 64 << 10;
 /// Largest zstd window accepted; `repo-add` uses a few MiB.
 const MAX_WINDOW: u64 = 32 << 20;
 
@@ -250,6 +253,36 @@ impl SyncDatabases {
         self.find(package).is_none()
     }
 
+    /// Whether this installed package's scriptlets and hooks are trusted (ADR 0008, T10):
+    /// a configured repository lists its name **and** pacman checked its signature when
+    /// installing it. A missing, unreadable or unexpected record means no.
+    ///
+    /// pacman writes a package's record after extracting it, so during `pre_install` and
+    /// `pre_upgrade` the answer for the new version is no. Ask once it is installed.
+    #[must_use]
+    pub fn scriptlets_trusted(&self, package: &PackageRef) -> bool {
+        if self.is_foreign(&package.name) {
+            return false;
+        }
+        // Both become part of a path.
+        let (name, version) = (&package.name, &package.version);
+        if [name, version]
+            .iter()
+            .any(|f| parse::field(f.as_bytes()).is_none())
+        {
+            return false;
+        }
+        let path = self
+            .roots
+            .var
+            .join(format!("lib/pacman/local/{name}-{version}/desc"));
+        let Some(desc) = read_desc(&path) else {
+            return false;
+        };
+        parse::name_and_version(&desc).is_some_and(|(n, v)| n == *name && v == *version)
+            && parse::signature_checked(&desc)
+    }
+
     /// Where a package of this name comes from.
     #[must_use]
     pub fn lookup(&self, package: &str) -> Option<SyncPackage<'_>> {
@@ -388,6 +421,17 @@ fn wildcard(pattern: &[u8], name: &[u8]) -> bool {
         }
     }
     pattern[p..].iter().all(|&b| b == b'*')
+}
+
+/// A whole `desc` file, or nothing if it is unreadable or over the limit.
+fn read_desc(path: &Path) -> Option<Vec<u8>> {
+    let mut desc = Vec::new();
+    open_regular(path)
+        .ok()?
+        .take(MAX_DESC_BYTES + 1)
+        .read_to_end(&mut desc)
+        .ok()?;
+    (desc.len() as u64 <= MAX_DESC_BYTES).then_some(desc)
 }
 
 /// Opens a file, refusing anything but a regular file (a FIFO would block).

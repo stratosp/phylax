@@ -3,12 +3,15 @@
 //!
 //! With `--foreign` it reads package names from stdin, one per line, and prints the foreign
 //! ones, to compare with pacman: `pacman -Qq | … -- --foreign` against `pacman -Qmq`.
+//!
+//! With `--untrusted` it reads `name version` lines (`pacman -Q`) and prints the packages
+//! whose scriptlets would not be trusted.
 
 use std::path::Path;
 use std::time::Instant;
 
 use phylax_core::roots::Roots;
-use phylax_pkgtrust::SyncDatabases;
+use phylax_pkgtrust::{PackageRef, SyncDatabases};
 
 fn status_kib(key: &str) -> u64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -24,6 +27,22 @@ fn main() {
         let db = SyncDatabases::load(&Roots::default()).unwrap();
         for name in std::io::stdin().lines().map(Result::unwrap) {
             if db.is_foreign(&name) {
+                println!("{name}");
+            }
+        }
+        return;
+    }
+    if arg.as_deref() == Some("--untrusted") {
+        let db = SyncDatabases::load(&Roots::default()).unwrap();
+        for line in std::io::stdin().lines().map(Result::unwrap) {
+            let Some((name, version)) = line.split_once(' ') else {
+                continue;
+            };
+            let package = PackageRef {
+                name: name.into(),
+                version: version.into(),
+            };
+            if !db.scriptlets_trusted(&package) {
                 println!("{name}");
             }
         }

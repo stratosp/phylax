@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use phylax_core::roots::Roots;
-use phylax_pkgtrust::{PackageIndex, ProblemKind, SyncDatabases, SyncOptions};
+use phylax_pkgtrust::{PackageIndex, PackageRef, ProblemKind, SyncDatabases, SyncOptions};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync")
@@ -288,4 +288,107 @@ fn refresh_reloads_only_after_a_change() {
     assert!(db.refresh().unwrap());
     assert!(!db.is_foreign("fresh"));
     assert!(db.is_foreign("filesystem"));
+}
+
+impl Sandbox {
+    /// Records `name` `version` as installed, with these `%VALIDATION%` values.
+    fn installed(&self, name: &str, version: &str, validation: Option<&[&str]>) -> PackageRef {
+        let dir = self
+            .roots
+            .var
+            .join(format!("lib/pacman/local/{name}-{version}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut desc = format!("%NAME%\n{name}\n\n%VERSION%\n{version}\n\n");
+        if let Some(values) = validation {
+            desc.push_str("%VALIDATION%\n");
+            for value in values {
+                desc.push_str(value);
+                desc.push('\n');
+            }
+            desc.push('\n');
+        }
+        fs::write(dir.join("desc"), desc).unwrap();
+        PackageRef {
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+}
+
+// #105, T10: the name in a repository is not enough; pacman must have checked a signature.
+#[test]
+fn a_signed_repository_package_is_trusted() {
+    let sb = Sandbox::new();
+    let plain = sb.installed("bash", "1-1", Some(&["pgp"]));
+    let both = sb.installed("filesystem", "1-1", Some(&["sha256", "pgp"]));
+    let db = sb.load();
+    assert!(db.scriptlets_trusted(&plain));
+    assert!(db.scriptlets_trusted(&both));
+}
+
+#[test]
+fn an_unsigned_package_is_not_trusted_whatever_its_name() {
+    let sb = Sandbox::new();
+    let cases: [Option<&[&str]>; 6] = [
+        Some(&["none"]),
+        Some(&["sha256"]),
+        Some(&["md5", "sha256"]),
+        Some(&["pgp-ish"]),
+        Some(&[]),
+        None,
+    ];
+    for (n, validation) in cases.into_iter().enumerate() {
+        let package = sb.installed("bash", &format!("{n}-1"), validation);
+        assert!(!sb.load().scriptlets_trusted(&package), "{validation:?}");
+    }
+}
+
+#[test]
+fn a_foreign_package_is_not_trusted_even_when_signed() {
+    let sb = Sandbox::new();
+    let package = sb.installed("my-aur-helper", "1-1", Some(&["pgp"]));
+    assert!(!sb.load().scriptlets_trusted(&package));
+}
+
+// During `pre_upgrade` only the old version has a record.
+#[test]
+fn another_versions_signature_does_not_count() {
+    let sb = Sandbox::new();
+    let old = sb.installed("bash", "1-1", Some(&["pgp"]));
+    let new = PackageRef {
+        version: "2-1".into(),
+        ..old
+    };
+    assert!(!sb.load().scriptlets_trusted(&new));
+}
+
+#[test]
+fn a_record_that_lies_or_cannot_be_read_is_not_trusted() {
+    let sb = Sandbox::new();
+    let real = sb.installed("bash", "1-1", Some(&["pgp"]));
+    let local = sb.roots.var.join("lib/pacman/local");
+    let db = sb.load();
+    // A record under one package's name that describes another.
+    let copy = local.join("filesystem-1-1");
+    fs::create_dir_all(&copy).unwrap();
+    fs::copy(local.join("bash-1-1/desc"), copy.join("desc")).unwrap();
+    let posing = PackageRef {
+        name: "filesystem".into(),
+        ..real.clone()
+    };
+    assert!(!db.scriptlets_trusted(&posing));
+    // Too big to read, not a file, and a name that is a path.
+    let desc = local.join("bash-1-1/desc");
+    let mut big = fs::read(&desc).unwrap();
+    big.resize(1 << 20, b'\n');
+    fs::write(&desc, big).unwrap();
+    assert!(!db.scriptlets_trusted(&real));
+    fs::remove_file(&desc).unwrap();
+    fs::create_dir(&desc).unwrap();
+    assert!(!db.scriptlets_trusted(&real));
+    let path = PackageRef {
+        name: "../local/bash".into(),
+        ..real
+    };
+    assert!(!db.scriptlets_trusted(&path));
 }

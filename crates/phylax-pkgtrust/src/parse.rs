@@ -34,6 +34,16 @@ pub(crate) fn name_and_version(desc: &[u8]) -> Option<(String, String)> {
     Some((name?, version?))
 }
 
+/// Whether a `desc` file's `%VALIDATION%` block lists `pgp`: pacman checked a signature when
+/// it installed the package. The block ends at the first empty line.
+pub(crate) fn signature_checked(desc: &[u8]) -> bool {
+    desc.split(|&b| b == b'\n')
+        .skip_while(|&line| line != b"%VALIDATION%")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .any(|line| line == b"pgp")
+}
+
 /// A package name or version: UTF-8, short, no whitespace, control characters or `/`.
 pub(crate) fn field(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
