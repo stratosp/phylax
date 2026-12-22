@@ -17,8 +17,14 @@ use futures_util::StreamExt;
 use phylax_dbus::{DAEMON_BUS_NAME, DaemonProxy, PostureItem};
 use phylax_store::Store;
 
-/// The M0 exit criterion: the daemon idles under this much resident memory.
-const RSS_LIMIT_KB: u64 = 15 * 1024;
+/// Start-up resident memory allowed. A release build, which is what ships, must meet the M0
+/// exit criterion of 15 MB. A debug build is larger only because its code is not optimised,
+/// so it is held to the 25 MB hard rule of AGENTS.md instead. CI runs both.
+const RSS_LIMIT_KB: u64 = if cfg!(debug_assertions) {
+    25 * 1024
+} else {
+    15 * 1024
+};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

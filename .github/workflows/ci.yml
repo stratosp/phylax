@@ -38,6 +38,11 @@ jobs:
       - run: dbus-run-session -- cargo test --workspace
         env:
           PHYLAX_REQUIRE_BUS: "1"
+      # The daemon's memory budget applies to what ships, so it is measured on a release build.
+      - name: phylaxd tests and memory budget, release build
+        run: dbus-run-session -- cargo test --release -p phylaxd
+        env:
+          PHYLAX_REQUIRE_BUS: "1"
 
   unsafe:
     name: unsafe policy (only crates/phylax-bpf, always with a SAFETY comment)
