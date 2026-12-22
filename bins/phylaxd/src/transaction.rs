@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -139,11 +138,12 @@ pub fn forget(state_dir: &Path) {
     let _ = fs::remove_file(state_dir.join(STATE_FILE));
 }
 
-/// Whether the process asking is pacman running an alpm hook (T09): it and its parent run as
-/// `uid`, its parent is executing `/usr/bin/pacman` (hooks are run directly, a scriptlet
-/// through a shell), and pacman's lock is held.
+/// Whether the process asking is `pacman` running an alpm hook (T09): it and its parent run
+/// as `uid`, its parent is called `pacman` (hooks are run directly, a scriptlet through a
+/// shell), and pacman's lock is held.
 ///
-/// Reading another process's executable needs `CAP_SYS_PTRACE`, which the unit grants.
+/// The name is all the parent is checked by. Reading its executable needs `CAP_SYS_PTRACE`,
+/// which the daemon does not have; a process running as root can therefore pose as pacman.
 pub fn from_pacman_hook(roots: &Roots, pid: u32, uid: u32) -> bool {
     let status = |pid: u32| fs::read_to_string(roots.proc.join(format!("{pid}/status"))).ok();
     let field = |status: &str, key: &str, n: usize| -> Option<u32> {
@@ -156,28 +156,10 @@ pub fn from_pacman_hook(roots: &Roots, pid: u32, uid: u32) -> bool {
     else {
         return false;
     };
+    let comm = fs::read_to_string(roots.proc.join(format!("{parent}/comm")));
     status(parent).is_some_and(|s| field(&s, "Uid:", 1) == Some(uid))
-        && runs_pacman(roots, parent)
+        && comm.is_ok_and(|c| c.trim_end() == "pacman")
         && roots.var.join("lib/pacman/db.lck").exists()
-}
-
-/// Whether process `pid` is executing the installed pacman: the same path **and** the same
-/// file, so that another binary shown under that path (from a mount namespace) is not it.
-/// After pacman has upgraded itself the running one is the deleted earlier file, which only
-/// its path can identify.
-fn runs_pacman(roots: &Roots, pid: u32) -> bool {
-    let installed = roots.root.join("usr/bin/pacman");
-    let exe = roots.proc.join(format!("{pid}/exe"));
-    let Ok(shown) = fs::read_link(&exe) else {
-        return false;
-    };
-    if shown == installed {
-        let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
-        return id(&exe).is_some() && id(&exe) == id(&installed);
-    }
-    let mut deleted = installed.into_os_string();
-    deleted.push(" (deleted)");
-    shown.as_os_str() == deleted
 }
 
 /// Opens and closes the window on the monitor, and closes it if nobody does.
@@ -256,29 +238,23 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
-
     use super::*;
 
-    /// A fake `/proc`, `/usr` and `/var`: process 30 is the caller, 20 its parent, which is
-    /// executing `exe` (a path under the tree).
-    fn proc_tree(tag: &str, exe: &str, parent_uid: u32, locked: bool) -> Roots {
+    /// A fake `/proc` and `/var`: process 30 is the caller, 20 its parent.
+    fn proc_tree(tag: &str, parent: &str, parent_uid: u32, locked: bool) -> Roots {
         let dir = std::env::temp_dir().join(format!("phylax-hook-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("usr/bin")).unwrap();
-        fs::write(dir.join("usr/bin/pacman"), "pacman").unwrap();
-        fs::write(dir.join("usr/bin/sh"), "sh").unwrap();
         let roots = Roots::under(&dir);
         for (pid, ppid, uid) in [(30, 20, 0), (20, 1, parent_uid)] {
             let p = roots.proc.join(pid.to_string());
             fs::create_dir_all(&p).unwrap();
             fs::write(
                 p.join("status"),
-                format!("Name:\tpacman\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+                format!("Name:\tx\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
             )
             .unwrap();
         }
-        symlink(dir.join(exe), roots.proc.join("20/exe")).unwrap();
+        fs::write(roots.proc.join("20/comm"), format!("{parent}\n")).unwrap();
         fs::create_dir_all(roots.var.join("lib/pacman")).unwrap();
         if locked {
             fs::write(roots.var.join("lib/pacman/db.lck"), "").unwrap();
@@ -287,28 +263,26 @@ mod tests {
     }
 
     #[test]
-    fn only_a_child_of_the_installed_pacman_is_a_hook() {
-        let ok = proc_tree("ok", "usr/bin/pacman", 0, true);
+    fn only_a_child_of_a_running_pacman_is_a_hook() {
+        let ok = proc_tree("ok", "pacman", 0, true);
         assert!(from_pacman_hook(&ok, 30, 0));
         assert!(!from_pacman_hook(&ok, 30, 1000), "another user");
         assert!(!from_pacman_hook(&ok, 99, 0), "no such process");
-        // pacman upgraded itself during the transaction.
-        let upgraded = proc_tree("new", "usr/bin/pacman (deleted)", 0, true);
-        assert!(from_pacman_hook(&upgraded, 30, 0));
-        // A scriptlet's shell, or anything merely called pacman.
-        for exe in ["usr/bin/sh", "tmp/pacman", "usr/bin/pacman-fake"] {
-            assert!(
-                !from_pacman_hook(&proc_tree("exe", exe, 0, true), 30, 0),
-                "{exe}"
-            );
+        // A scriptlet's shell, a script, an AUR helper calling directly.
+        for parent in ["sh", "bash", "paru", "pacman-fake"] {
+            assert!(!from_pacman_hook(
+                &proc_tree("parent", parent, 0, true),
+                30,
+                0
+            ));
         }
         assert!(!from_pacman_hook(
-            &proc_tree("uid", "usr/bin/pacman", 1000, true),
+            &proc_tree("uid", "pacman", 1000, true),
             30,
             0
         ));
         assert!(!from_pacman_hook(
-            &proc_tree("lock", "usr/bin/pacman", 0, false),
+            &proc_tree("lock", "pacman", 0, false),
             30,
             0
         ));
