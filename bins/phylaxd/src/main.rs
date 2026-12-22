@@ -10,6 +10,7 @@ mod engine;
 mod events;
 mod monitor;
 mod service;
+mod transaction;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,6 +35,7 @@ use engine::Engine;
 use events::Events;
 use monitor::{Monitor, Notice};
 use service::Service;
+use transaction::Window;
 
 fn main() -> ExitCode {
     let args = match Args::try_parse() {
@@ -106,6 +108,12 @@ fn run(args: Args) -> Result<(), String> {
 
     let events = Events::open(&roots, &db_path)
         .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
+    let timeout =
+        Duration::from_secs(60 * u64::from(config.transaction.timeout_minutes.clamp(1, 120)));
+    let window_setup = monitor
+        .as_ref()
+        .map(|p| (p.monitor.clone(), notice_tx.clone(), timeout));
+    let service_roots = roots.clone();
     let engine = Arc::new(Engine::new(roots, config, store));
     if engine.posture_enabled() {
         engine
@@ -120,12 +128,24 @@ fn run(args: Args) -> Result<(), String> {
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
     runtime.block_on(serve(
         engine,
-        events,
+        Interface {
+            events,
+            roots: service_roots,
+            window: window_setup,
+        },
         args.session_bus,
         Duration::from_secs(args.interval_secs),
         monitor,
         notices,
     ))
+}
+
+/// What the D-Bus object is made from, besides the engine.
+struct Interface {
+    events: Events,
+    roots: Roots,
+    /// For the transaction window; `None` when the persistence monitor is off.
+    window: Option<(Arc<Mutex<Monitor>>, mpsc::Sender<Notice>, Duration)>,
 }
 
 /// The watcher, and the monitor its changes go to.
@@ -187,7 +207,7 @@ fn start_monitor(
 /// SIGINT.
 async fn serve(
     engine: Arc<Engine>,
-    events: Events,
+    interface: Interface,
     session_bus: bool,
     period: Duration,
     persistence: Option<Persistence>,
@@ -204,10 +224,23 @@ async fn serve(
     } else {
         connection::Builder::system()
     };
+    let Interface {
+        events,
+        roots,
+        window,
+    } = interface;
+    let window = window.map(|(monitor, notices, timeout)| {
+        let window = Window::new(monitor, notices, timeout);
+        window.resume(now());
+        window
+    });
     // zbus records the first error while the builder is chained and returns it from build().
     let conn = builder
         .name(DAEMON_BUS_NAME)
-        .serve_at(DAEMON_OBJECT_PATH, Service::new(engine.clone(), events))
+        .serve_at(
+            DAEMON_OBJECT_PATH,
+            Service::new(engine.clone(), events, roots, window),
+        )
         .build()
         .await
         .map_err(|e| format!("cannot own {DAEMON_BUS_NAME} on the {bus} bus: {e}"))?;

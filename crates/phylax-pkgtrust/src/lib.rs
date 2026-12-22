@@ -15,6 +15,7 @@ mod index;
 mod parse;
 mod sync;
 mod tar;
+pub mod transaction;
 
 pub use index::{BuildReport, Error, Options, PackageIndex, PackageRef};
 pub use sync::{Problem, ProblemKind, SyncDatabases, SyncOptions, SyncPackage};

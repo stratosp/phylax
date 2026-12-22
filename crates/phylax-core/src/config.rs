@@ -25,6 +25,25 @@ pub struct Config {
     pub watch: Watch,
     /// `[modules]`: which feature modules are switched on.
     pub modules: Modules,
+    /// `[transaction]`: the pacman transaction window.
+    pub transaction: Transaction,
+}
+
+/// `[transaction]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Transaction {
+    /// Minutes after which a window nobody closed is closed, trusting nothing in it.
+    /// Default 10; values outside 1 to 120 are brought within it.
+    pub timeout_minutes: u32,
+}
+
+impl Default for Transaction {
+    fn default() -> Self {
+        Self {
+            timeout_minutes: 10,
+        }
+    }
 }
 
 /// `[general]` section.
