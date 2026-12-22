@@ -1,5 +1,8 @@
 //! Time and resident memory of [`SyncDatabases`]: `cargo run --release --example
 //! measure_sync -p phylax-pkgtrust -- <root>`, where `<root>` holds `etc/` and `var/`.
+//!
+//! With `--foreign` it reads package names from stdin, one per line, and prints the foreign
+//! ones, to compare with pacman: `pacman -Qq | … -- --foreign` against `pacman -Qmq`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -16,9 +19,17 @@ fn status_kib(key: &str) -> u64 {
 }
 
 fn main() {
-    let roots = std::env::args()
-        .nth(1)
-        .map_or_else(Roots::default, |d| Roots::under(Path::new(&d)));
+    let arg = std::env::args().nth(1);
+    if arg.as_deref() == Some("--foreign") {
+        let db = SyncDatabases::load(&Roots::default()).unwrap();
+        for name in std::io::stdin().lines().map(Result::unwrap) {
+            if db.is_foreign(&name) {
+                println!("{name}");
+            }
+        }
+        return;
+    }
+    let roots = arg.map_or_else(Roots::default, |d| Roots::under(Path::new(&d)));
     let before = status_kib("VmRSS:");
     let start = Instant::now();
     let db = SyncDatabases::load(&roots).unwrap();
