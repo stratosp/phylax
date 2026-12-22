@@ -57,6 +57,16 @@ impl Service {
     /// Emitted when the posture results have changed.
     #[zbus(signal)]
     pub async fn posture_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// Emitted when an event is recorded or gets worse. Broadcast, so it carries no path or
+    /// content: `title` is Phylax's own text (T15, T16).
+    #[zbus(signal)]
+    pub async fn event_raised(
+        emitter: &SignalEmitter<'_>,
+        id: u64,
+        severity: &str,
+        summary: &str,
+    ) -> zbus::Result<()>;
 }
 
 #[cfg(test)]

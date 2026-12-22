@@ -60,6 +60,7 @@ package() {
     install -Dm755 target/release/phylaxd -t "$pkgdir/usr/bin"
     install -Dm644 crates/phylax-bpf/target/bpfel-unknown-none/release/phylax-bpf \
         "$pkgdir/usr/lib/phylax/phylax-bpf.o"
+    install -Dm644 rules/persistence/*.yaml -t "$pkgdir/usr/share/phylax/rules/persistence"
     install -Dm644 dist/systemd/phylaxd.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 dist/dbus/io.github.stratosp.Phylax1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 dist/phylax.toml.example "$pkgdir/etc/phylax/phylax.toml"

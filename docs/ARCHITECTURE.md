@@ -220,7 +220,9 @@ Pipeline:
 
 1. inotify event (create, write, move, delete); missing directories watched via parent.
 2. 300 ms debounce.
-3. BLAKE3 hash compared with the baseline in `state.db`.
+3. BLAKE3 hash compared with the baseline in `state.db`, and with what was last *seen* at
+   the path (recording that accepts nothing). The seen copy is the "previous version" of
+   step 6, and finds changes made while the daemon was down.
 4. pacman-owned file changed inside a pacman transaction (alpm hooks call
    `phylax txn begin|end`) → auto-accept and log, recording the owning package.
 5. Otherwise YAML rules assign severity (e.g. `ExecStart` into `/tmp`, `/dev/shm` or a

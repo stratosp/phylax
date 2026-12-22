@@ -62,10 +62,10 @@ fn fresh_open_creates_the_current_schema_in_wal_mode() {
     let dir = TempDir::new("fresh");
     let store = Store::open(dir.db()).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
     drop(store);
 
-    assert_eq!(query_i64(&dir.db(), "PRAGMA user_version"), 2);
+    assert_eq!(query_i64(&dir.db(), "PRAGMA user_version"), 3);
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
