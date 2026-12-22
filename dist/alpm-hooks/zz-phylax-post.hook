@@ -1,0 +1,12 @@
+# Named to run after other hooks, so that what they change is inside the window.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Telling Phylax the transaction is done...
+When = PostTransaction
+Exec = /usr/bin/phylax txn end

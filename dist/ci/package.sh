@@ -45,6 +45,7 @@ chmod 4750 /usr/lib/dbus-daemon-launch-helper
 dbus-daemon --system --fork
 # The unit cannot run without systemd as PID 1, so run what ExecStart runs.
 /usr/bin/phylaxd --state-dir /var/lib/phylax &
+daemon=$!
 for _ in $(seq 50); do
     busctl --no-pager status io.github.stratosp.Phylax1 >/dev/null 2>&1 && break
     sleep 0.2
@@ -57,3 +58,8 @@ echo "--- D-Bus starts the helper when it is called"
 out=$(runuser -u tester -- busctl --no-pager call io.github.stratosp.Phylax1.Action \
     /io/github/stratosp/Phylax1/Action io.github.stratosp.Phylax1.Action Revert t 1 2>&1) || true
 grep -q "no such event" <<<"$out" || { echo "activation failed: $out" >&2; exit 1; }
+
+echo "--- real pacman transactions with the hooks"
+kill "$daemon"
+wait "$daemon" || true
+bash /src/dist/tests/alpm-hooks.sh

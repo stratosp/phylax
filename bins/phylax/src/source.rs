@@ -161,6 +161,26 @@ pub fn daemon_posture(bus: Bus) -> Result<Vec<PostureItem>, DaemonError> {
     })
 }
 
+/// How long a hook waits. The daemon reads the watched files at both ends, and the caller
+/// must still be there when it checks who is asking; a hung daemon holds pacman this long.
+const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Opens (`begin`) or closes the daemon's pacman transaction window.
+pub fn daemon_transaction(bus: Bus, begin: bool) -> Result<(), DaemonError> {
+    block_on_for(TRANSACTION_TIMEOUT, async {
+        let conn = connect(bus).await?;
+        let proxy = DaemonProxy::new(&conn)
+            .await
+            .map_err(|e| classify_call(&e))?;
+        let done = if begin {
+            proxy.begin_transaction().await
+        } else {
+            proxy.end_transaction().await
+        };
+        done.map_err(|e| classify_call(&e))
+    })
+}
+
 async fn connect(bus: Bus) -> Result<zbus::Connection, DaemonError> {
     match bus {
         Bus::System => zbus::Connection::system().await,
@@ -172,19 +192,24 @@ async fn connect(bus: Bus) -> Result<zbus::Connection, DaemonError> {
 /// Runs a daemon call on a short-lived current-thread runtime, giving up after
 /// [`DAEMON_TIMEOUT`].
 fn block_on<T>(fut: impl Future<Output = Result<T, DaemonError>>) -> Result<T, DaemonError> {
+    block_on_for(DAEMON_TIMEOUT, fut)
+}
+
+fn block_on_for<T>(
+    limit: Duration,
+    fut: impl Future<Output = Result<T, DaemonError>>,
+) -> Result<T, DaemonError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| DaemonError::Failed(format!("cannot start the async runtime: {e}")))?;
     runtime.block_on(async {
-        tokio::time::timeout(DAEMON_TIMEOUT, fut)
-            .await
-            .unwrap_or_else(|_| {
-                Err(DaemonError::Absent(format!(
-                    "no reply within {} s",
-                    DAEMON_TIMEOUT.as_secs()
-                )))
-            })
+        tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| {
+            Err(DaemonError::Absent(format!(
+                "no reply within {} s",
+                limit.as_secs()
+            )))
+        })
     })
 }
 

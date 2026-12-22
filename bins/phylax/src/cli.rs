@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 /// Persistence monitor for Arch Linux and CachyOS.
 #[derive(Debug, Parser)]
@@ -42,4 +42,29 @@ pub enum Command {
         #[arg(long)]
         asd: bool,
     },
+    /// Tell the daemon that pacman is starting or has finished a transaction.
+    #[command(
+        hide = true,
+        long_about = "Tell the daemon that pacman is starting or has finished a transaction.\n\n\
+            Run by Phylax's alpm hooks, not by hand: the daemon refuses anyone but pacman \
+            running a hook. Between `begin` and `end`, what the transaction installs is \
+            accepted as pacman's, and anything else it changed in startup locations is \
+            judged, or put up for review if an unsigned or foreign package's scripts ran.\n\n\
+            This command never fails a transaction: if the daemon is not running, or \
+            refuses, it prints a warning and exits 0."
+    )]
+    Txn {
+        /// Which end of the transaction this is.
+        #[arg(value_enum)]
+        step: Step,
+    },
+}
+
+/// An end of a pacman transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Step {
+    /// Before pacman changes anything.
+    Begin,
+    /// After pacman has finished.
+    End,
 }
