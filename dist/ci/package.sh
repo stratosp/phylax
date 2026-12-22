@@ -7,7 +7,7 @@
 # It is the check for `makepkg` + `namcap` + "install and ask the daemon" in issue #19.
 set -euo pipefail
 
-pacman -Syu --noconfirm --needed base-devel git namcap dbus cargo rust-src bpf-linker >/dev/null
+pacman -Syu --noconfirm --needed base-devel git namcap dbus polkit cargo rust-src bpf-linker >/dev/null
 git config --system --add safe.directory '*'
 
 useradd -m builder
