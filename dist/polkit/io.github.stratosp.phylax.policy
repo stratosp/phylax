@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  What phylax-actiond asks for (ADR 0004 section 4). Install as
+  /usr/share/polkit-1/actions/io.github.stratosp.phylax.policy.
+  Someone who is not at the machine (allow_any, allow_inactive) needs an administrator.
+-->
+<policyconfig>
+  <vendor>Phylax</vendor>
+  <vendor_url>https://github.com/stratosp/phylax</vendor_url>
+
+  <action id="io.github.stratosp.phylax.allow-home">
+    <description>Allow a change to your own startup files</description>
+    <message>Authentication is required to allow a program to change what starts with your session</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_self_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.github.stratosp.phylax.allow-system">
+    <description>Allow a change to the system's startup files</description>
+    <message>Authentication is required to allow a change to what the system starts</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.github.stratosp.phylax.manage-others">
+    <description>Act on another user's or a system event</description>
+    <message>Authentication is required to act on an event that is not about your own files</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.github.stratosp.phylax.unblock-all">
+    <description>Remove every Phylax allow rule</description>
+    <message>Authentication is required to remove every Phylax allow rule</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

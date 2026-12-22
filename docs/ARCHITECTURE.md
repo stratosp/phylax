@@ -326,8 +326,10 @@ cookie stores or `~/.ssh`.
     They take event ids, never paths (T14).
   - Errors: `NotAuthorized`, `UnknownEvent`, `AlreadyResolved`, `WindowNotOpen`,
     `InvalidArgument`, all under `io.github.stratosp.Phylax1.Error`.
-- **polkit:** status readable by the active local user; allow/revert/restore/settings
-  need `auth_admin_keep`.
+- **polkit:** status readable by the active local user. Keep blocked, Revert and Quarantine
+  are one click for the owner (or `wheel` for system locations); Allow needs `auth_self_keep`
+  for a home folder and `auth_admin_keep` for a system location (ADR 0004 §4). Restore and
+  settings need `auth_admin_keep`.
 - **Storage:** `/etc/phylax/phylax.toml`; `/etc/phylax/rules.d/*.yaml` (shipped rules in
   `/usr/share/phylax/rules`); `/var/lib/phylax/state.db` (SQLite WAL, events kept 90 days);
   `/var/lib/phylax/snapshots/`; `/var/lib/phylax/quarantine/`; `/var/lib/phylax/lists/`

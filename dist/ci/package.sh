@@ -47,3 +47,9 @@ for _ in $(seq 50); do
 done
 useradd -m tester
 runuser -u tester -- phylax status
+
+echo "--- D-Bus starts the helper when it is called"
+# There is no event 1, so "no such event" is the helper itself answering.
+out=$(runuser -u tester -- busctl --no-pager call io.github.stratosp.Phylax1.Action \
+    /io/github/stratosp/Phylax1/Action io.github.stratosp.Phylax1.Action Revert t 1 2>&1) || true
+grep -q "no such event" <<<"$out" || { echo "activation failed: $out" >&2; exit 1; }
