@@ -70,10 +70,8 @@ impl Service {
             .ok_or_else(|| fdo::Error::AccessDenied("cannot tell who is calling".into()))?;
         let uid = fdo::DBusProxy::new(connection)
             .await?
-            .get_connection_credentials(sender.clone().into())
-            .await?
-            .unix_user_id()
-            .ok_or_else(|| fdo::Error::AccessDenied("cannot tell who is calling".into()))?;
+            .get_connection_unix_user(sender.clone().into())
+            .await?;
         self.events.list(uid, since, limit, Instant::now())
     }
 
