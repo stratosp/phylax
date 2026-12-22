@@ -1,26 +1,76 @@
 //! The D-Bus object: `io.github.stratosp.Phylax1.Daemon` at `/io/github/stratosp/Phylax1`.
 
+use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use phylax_dbus::{EventInfo, PostureItem, StatusInfo};
+use phylax_core::roots::Roots;
+use phylax_dbus::{ContractError, EventInfo, PostureItem, StatusInfo};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface};
 
 use crate::engine::{Engine, EngineError};
 use crate::events::Events;
+use crate::transaction::{self, Window};
 
 /// Serves the daemon interface from an [`Engine`].
 pub struct Service {
     engine: Arc<Engine>,
     events: Events,
+    roots: Roots,
+    /// `None` when the persistence monitor is off.
+    window: Option<Arc<Window>>,
 }
 
 impl Service {
-    /// A service answering from `engine` and `events`.
-    pub fn new(engine: Arc<Engine>, events: Events) -> Self {
-        Self { engine, events }
+    /// A service answering from `engine` and `events`, opening windows on `window`.
+    pub fn new(
+        engine: Arc<Engine>,
+        events: Events,
+        roots: Roots,
+        window: Option<Arc<Window>>,
+    ) -> Self {
+        Self {
+            engine,
+            events,
+            roots,
+            window,
+        }
+    }
+
+    /// Refuses, and logs, anyone who is not pacman running a hook (T09).
+    async fn require_pacman(
+        &self,
+        header: &Header<'_>,
+        connection: &Connection,
+    ) -> Result<(), ContractError> {
+        let refused = || ContractError::NotAuthorized("only a pacman hook may do this".to_owned());
+        let sender = header.sender().ok_or_else(refused)?;
+        let caller = fdo::DBusProxy::new(connection)
+            .await
+            .map_err(ContractError::ZBus)?
+            .get_connection_credentials(sender.clone().into())
+            .await
+            .map_err(|_| refused())?;
+        // The daemon's own uid: root when installed. The caller waits for the reply, so its
+        // process id still means that process.
+        let own = std::fs::metadata(self.roots.proc.join("self"))
+            .map(|m| m.uid())
+            .map_err(|_| refused())?;
+        match (caller.unix_user_id(), caller.process_id()) {
+            (Some(uid), Some(pid))
+                if uid == own && transaction::from_pacman_hook(&self.roots, pid, own) =>
+            {
+                Ok(())
+            }
+            (uid, pid) => {
+                tracing::warn!(
+                    "refused a transaction window request from uid {uid:?}, process {pid:?}"
+                );
+                Err(refused())
+            }
+        }
     }
 }
 
@@ -73,6 +123,37 @@ impl Service {
             .get_connection_unix_user(sender.clone().into())
             .await?;
         self.events.list(uid, since, limit, Instant::now())
+    }
+
+    /// Opens the pacman transaction window. Only a pacman hook (T09).
+    async fn begin_transaction(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), ContractError> {
+        self.require_pacman(&header, connection).await?;
+        match &self.window {
+            Some(window) => window.begin(crate::now()).map_err(|e| {
+                tracing::warn!("cannot open the transaction window: {e}");
+                ContractError::ZBus(zbus::Error::Failure("cannot open the window".into()))
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Closes the window and judges what changed during it.
+    async fn end_transaction(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), ContractError> {
+        self.require_pacman(&header, connection).await?;
+        match &self.window {
+            Some(window) if !window.end(crate::now()) => Err(ContractError::WindowNotOpen(
+                "no transaction window is open".into(),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Emitted when the posture results have changed.

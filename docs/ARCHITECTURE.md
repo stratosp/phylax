@@ -224,7 +224,10 @@ Pipeline:
    the path (recording that accepts nothing). The seen copy is the "previous version" of
    step 6, and finds changes made while the daemon was down.
 4. pacman-owned file changed inside a pacman transaction (alpm hooks call
-   `phylax txn begin|end`) → auto-accept and log, recording the owning package.
+   `phylax txn begin|end`) → auto-accept and log, recording the owning package. Changes to
+   system locations made while the window is open are judged when it closes; those a
+   transaction did not list are reviewed if an untrusted package's scripts or hooks were
+   involved (ADR 0005, 0008).
 5. Otherwise YAML rules assign severity (e.g. `ExecStart` into `/tmp`, `/dev/shm` or a
    hidden dir = high; any `ld.so.preload` change = critical; new `authorized_keys`
    entry = high; a unit with `Restart=always` created outside any package = high).

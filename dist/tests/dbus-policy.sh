@@ -139,6 +139,15 @@ expect "user sees only their own events" "/t/plain " "$(seen "$plain")"
 expect "wheel sees their own and system events" "/t/system /t/wheeler " "$(seen "$wheeler" "$wheel_gid")"
 expect "root sees every event" "/t/plain /t/system /t/wheeler " "$(seen root)"
 
+# The transaction window (T09): refused to a user by the bus, and to root unless it is
+# pacman running a hook.
+expect "user cannot BeginTransaction" denied "$(call "$plain" BeginTransaction)"
+for member in BeginTransaction EndTransaction; do
+    out=$(call root "$member")
+    grep -q "pacman hook" <<<"$out" && out=refused
+    expect "root that is not pacman is refused $member" refused "$out"
+done
+
 # An ordinary user must not be able to take the name over.
 if setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
     busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager --user=false call \

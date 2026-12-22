@@ -33,6 +33,11 @@
 # Paths that are never watched or reported.
 #exclude = []
 
+[transaction]
+# Minutes after which a pacman transaction window that was never closed is closed, and
+# what changed in it is judged as usual. From 1 to 120.
+#timeout_minutes = 10
+
 [modules]
 # Switch feature modules on or off.
 #posture = true

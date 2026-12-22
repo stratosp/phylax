@@ -10,7 +10,7 @@
 //! with, so what is there is noted without events and without being accepted: judging it is
 //! the first run's job (#80).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,8 @@ use phylax_sensors::watch::{Report, Target, targets_for};
 use phylax_store::{NewEvent, Seen, Snapshots, Store, StoreError};
 use tracing::{debug, info, warn};
 
+use crate::transaction::{self, Before, Transaction};
+
 /// The `kind` of the events made here.
 const KIND: &str = "persistence";
 /// Links into these folders are a way to run something anyone can replace.
@@ -43,6 +45,34 @@ pub struct Notice {
     pub severity: &'static str,
     /// Phylax's own words for what happened.
     pub title: String,
+}
+
+/// Turns a verdict into a request to review what a package's scripts may have done (T10).
+fn review(verdict: &mut Verdict, scripts: &[String]) {
+    verdict.severity = verdict.severity.max(Severity::Medium);
+    "A change during a package install needs review".clone_into(&mut verdict.title);
+    let named: Vec<String> = scripts
+        .iter()
+        .take(3)
+        .map(|s| sanitise_for_display(s))
+        .collect();
+    let more = if scripts.len() > 3 { " and others" } else { "" };
+    verdict.summary = format!(
+        "{} This happened while pacman ran scripts of {}{more}, not from a signed repository.",
+        verdict.summary,
+        named.join(", ")
+    );
+}
+
+/// Where a change came from, in words.
+fn provenance(package: Option<&str>, scripts: &[String]) -> String {
+    if !scripts.is_empty() {
+        return format!("scripts of {}", scripts.join(", "));
+    }
+    package.map_or_else(
+        || "outside any package".to_owned(),
+        |p| format!("package {p}"),
+    )
 }
 
 /// What `content` found, or `None` if there is no file or link there.
@@ -80,9 +110,18 @@ pub struct Monitor {
     homes: Vec<(String, u32)>,
     /// True until the first scan of a database that has never seen anything.
     priming: bool,
-    /// Whether a pacman transaction window is open. Always false until the transaction
-    /// window is built (#62), which sets it and decides what that means for trust.
-    transaction_open: bool,
+    /// While a pacman transaction window is open, changes outside the homes wait for its end.
+    window_open: bool,
+    /// Set only while the changes made during a transaction are judged.
+    finished: Option<Finished>,
+    roots: Roots,
+    state_dir: PathBuf,
+}
+
+/// A transaction that has ended, and who owned what it removed.
+struct Finished {
+    transaction: Transaction,
+    removed: HashMap<String, String>,
 }
 
 /// What a path holds now, reduced to what the pipeline needs.
@@ -147,6 +186,7 @@ impl Monitor {
             .filter_map(|h| Some((h.shown, fs::metadata(&h.real).ok()?.uid())))
             .collect();
         let priming = store.seen_paths().map_err(|e| e.to_string())?.is_empty();
+        let window_open = store.current_txn().map_err(|e| e.to_string())?.is_some();
         Ok((
             Self {
                 root: roots.root.clone(),
@@ -157,7 +197,10 @@ impl Monitor {
                 packages,
                 homes,
                 priming,
-                transaction_open: false,
+                window_open,
+                finished: None,
+                roots: roots.clone(),
+                state_dir: state_dir.to_path_buf(),
             },
             report,
         ))
@@ -242,6 +285,99 @@ impl Monitor {
         notices
     }
 
+    /// The window that is open, as its id and when it opened.
+    pub fn open_window(&self) -> Option<(i64, u64)> {
+        let txn = self.store.current_txn().ok().flatten()?;
+        Some((txn.id, txn.opened_at))
+    }
+
+    /// Opens a transaction window: judges what is already there, then notes what is
+    /// installed. A window left open is closed and judged first.
+    pub fn begin(&mut self, now: u64) -> Result<(i64, Vec<Notice>), String> {
+        if let Some((id, _)) = self.open_window() {
+            self.close(id, now);
+        }
+        let notices = self.scan(now);
+        let before = Before::take(&self.roots).map_err(|e| format!("cannot list packages: {e}"))?;
+        before
+            .save(&self.state_dir)
+            .map_err(|e| format!("cannot save the package list: {e}"))?;
+        let id = self.store.open_txn(0, now).map_err(|e| e.to_string())?;
+        self.window_open = true;
+        Ok((id, notices))
+    }
+
+    fn close(&mut self, id: i64, now: u64) {
+        if let Err(e) = self.store.close_txn(id, now) {
+            warn!("cannot close the transaction window: {e}");
+        }
+        self.window_open = false;
+    }
+
+    /// Ends the open window and judges what changed during it. `None` if none is open.
+    pub fn end(&mut self, now: u64) -> Option<Vec<Notice>> {
+        let (id, _) = self.open_window()?;
+        // Who owned what is gone, from the index as it was before the transaction.
+        let gone: Vec<(String, String)> = self
+            .store
+            .seen_paths()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| fs::symlink_metadata(self.on_disk(Path::new(p))).is_err())
+            .filter_map(|p| {
+                let owner = self.packages.as_ref()?.owner_of(Path::new(&p))?;
+                Some((p, owner.name))
+            })
+            .collect();
+        let transaction = Before::load(&self.state_dir).and_then(|before| {
+            before
+                .finish(&self.roots)
+                .map_err(|e| warn!("cannot list packages: {e}"))
+                .ok()
+        });
+        if transaction.is_none() {
+            warn!("what the transaction did is unknown; judging its changes as usual");
+        }
+        self.close(id, now);
+        self.finished = transaction.map(|transaction| Finished {
+            transaction,
+            removed: gone.into_iter().collect(),
+        });
+        let notices = self.scan(now);
+        self.finished = None;
+        transaction::forget(&self.state_dir);
+        Some(notices)
+    }
+
+    /// Closes window `id` if it is still open, trusting nothing that changed in it.
+    pub fn expire(&mut self, id: i64, now: u64) -> Option<Vec<Notice>> {
+        if self.open_window()?.0 != id {
+            return None;
+        }
+        self.close(id, now);
+        transaction::forget(&self.state_dir);
+        Some(self.scan(now))
+    }
+
+    /// Whether a package in the finished transaction lists this path.
+    fn listed_owner(&self, path: &str, gone: bool) -> Option<String> {
+        let finished = self.finished.as_ref()?;
+        let members = &finished.transaction.members;
+        if gone {
+            return finished
+                .removed
+                .get(path)
+                .filter(|p| members.contains(*p))
+                .cloned();
+        }
+        self.packages
+            .as_ref()?
+            .owners_of(Path::new(path))
+            .into_iter()
+            .map(|p| p.name)
+            .find(|p| members.contains(p))
+    }
+
     /// Drops events past their retention.
     pub fn prune(&mut self, now: u64) {
         if let Err(e) = self.store.prune_events(now, &self.snapshots) {
@@ -250,6 +386,10 @@ impl Monitor {
     }
 
     fn refresh_packages(&mut self) {
+        // Not while pacman runs: the end of the window asks the old index who owned what is gone.
+        if self.window_open {
+            return;
+        }
         if let Some(index) = &mut self.packages
             && let Err(e) = index.refresh()
         {
@@ -277,6 +417,10 @@ impl Monitor {
             return Ok(None);
         }
         let owner = self.home_of(&path);
+        // pacman may still be writing: wait for the end of the transaction (the window).
+        if self.window_open && owner.is_none() {
+            return Ok(None);
+        }
         let found = match content::read(file, owner) {
             Ok(found) => found,
             Err(e) => {
@@ -309,6 +453,25 @@ impl Monitor {
         }
         let accepted = self.store.baseline_hash(path)?;
         if self.priming || accepted.as_deref() == Some(&current.blake3) {
+            self.remember(path, &current, seen.as_ref())?;
+            return Ok(None);
+        }
+        // A file that a package in the transaction lists is what pacman installed or removed.
+        let listed = owner
+            .is_none()
+            .then(|| self.listed_owner(path, current.bytes.is_none()))
+            .flatten();
+        if let Some(package) = listed {
+            if current.bytes.is_some() {
+                self.store.accept_baseline(
+                    path,
+                    &current.blake3,
+                    Some(&package),
+                    tier.as_str(),
+                    now,
+                    "pacman",
+                )?;
+            }
             self.remember(path, &current, seen.as_ref())?;
             return Ok(None);
         }
@@ -370,8 +533,12 @@ impl Monitor {
             previous.as_deref(),
             current.bytes.as_deref(),
         );
-        let verdict = self.judge(&entry, current.link.as_deref());
-
+        let mut verdict = self.judge(&entry, current.link.as_deref());
+        let Some(scripts) = self.during_transaction(&mut verdict, owner) else {
+            // Only seen, not accepted: "re-verify" will still ask about it.
+            self.remember(path, current, seen.as_ref())?;
+            return Ok(None);
+        };
         let old_severity = open
             .as_ref()
             .and_then(|e| Severity::parse(&e.record.severity));
@@ -383,11 +550,8 @@ impl Monitor {
             "blake3": current.blake3,
             "rules": verdict.rules,
             "link": current.link.as_ref().map(|t| sanitise_for_display(&t.to_string_lossy())),
-            "transaction": self.transaction_open,
-            "provenance": package.as_ref().map_or_else(
-                || "outside any package".to_owned(),
-                |p| format!("package {p}"),
-            ),
+            "transaction": self.finished.is_some(),
+            "provenance": provenance(package.as_deref(), &scripts),
         })
         .to_string();
         let mut record = NewEvent {
@@ -400,7 +564,7 @@ impl Monitor {
             state: "new".to_owned(),
             uid: Some(owner.unwrap_or(0)),
             program: None,
-            package,
+            package: scripts.first().cloned().or(package),
             tier: Some(tier.as_str().to_owned()),
             blocked: false,
             prev_snapshot: None,
@@ -425,6 +589,25 @@ impl Monitor {
             severity: verdict.severity.as_str(),
             title: verdict.title,
         }))
+    }
+
+    /// For a change left over after the files a transaction installed: its scripts and hooks
+    /// made it, or anything else running as root meanwhile (inotify cannot tell them apart).
+    /// Files in a home are never put down to pacman, which installs nothing there.
+    /// `None` if it needs no event; otherwise the untrusted packages to name, and `verdict`
+    /// turned into a request to review when there are any.
+    fn during_transaction(&self, verdict: &mut Verdict, owner: Option<u32>) -> Option<Vec<String>> {
+        let Some(finished) = self.finished.as_ref().filter(|_| owner.is_none()) else {
+            return Some(Vec::new());
+        };
+        let t = &finished.transaction;
+        if !t.suspects.is_empty() {
+            review(verdict, &t.suspects);
+        } else if !t.members.is_empty() && verdict.severity < Severity::High {
+            // Every script that ran is from a signed repository package.
+            return None;
+        }
+        Some(t.suspects.clone())
     }
 
     /// A path with nothing readable as a file: it was removed, or is now a directory.
@@ -751,6 +934,206 @@ mod tests {
         let mut m = t.monitor();
         let f = t.write("etc/hostname", "x");
         assert_eq!(m.check(&f, 5).unwrap(), None);
+        assert_eq!(events(&m), []);
+    }
+
+    /// Records a package: its files, whether it has an install script, and how pacman
+    /// validated it.
+    fn install(t: &Tree, name: &str, validation: &str, script: bool, files: &[&str]) {
+        let dir = format!("var/lib/pacman/local/{name}-1-1");
+        t.write(
+            &format!("{dir}/desc"),
+            &format!("%NAME%\n{name}\n\n%VERSION%\n1-1\n\n%VALIDATION%\n{validation}\n\n"),
+        );
+        t.write(
+            &format!("{dir}/files"),
+            &format!("%FILES%\n{}\n", files.join("\n")),
+        );
+        if script {
+            t.write(&format!("{dir}/install"), "post_install() { :; }\n");
+        }
+    }
+
+    /// A tree whose one repository, `core`, offers only a package called `signed`.
+    fn pacman_tree() -> Tree {
+        let t = Tree::new();
+        t.write("etc/pacman.conf", "[options]\n[core]\n");
+        let db = t.0.join("var/lib/pacman/sync");
+        fs::create_dir_all(&db).unwrap();
+        fs::write(db.join("core.db"), tar_of(&["signed-1-1/desc"])).unwrap();
+        t
+    }
+
+    /// An uncompressed tar of empty files: the reader takes names from the paths.
+    fn tar_of(names: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for name in names {
+            let mut h = [0_u8; 512];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[124..135].copy_from_slice(b"00000000000");
+            h[156] = b'0';
+            h[257..263].copy_from_slice(b"ustar\0");
+            h[148..156].fill(b' ');
+            let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+            h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            out.extend_from_slice(&h);
+        }
+        out.extend_from_slice(&[0; 1024]);
+        out
+    }
+
+    const PLAIN: &str = "[Service]\nExecStart=/usr/bin/true\n";
+
+    #[test]
+    fn what_a_package_in_the_transaction_lists_is_accepted() {
+        let t = pacman_tree();
+        let mut m = t.monitor();
+        m.begin(10).unwrap();
+        let f = t.write("etc/systemd/system/signed.service", EVIL);
+        // Nothing is judged while pacman runs.
+        assert_eq!(m.check(&f, 11).unwrap(), None);
+        install(
+            &t,
+            "signed",
+            "pgp",
+            true,
+            &["etc/systemd/system/signed.service"],
+        );
+        assert_eq!(m.end(12).unwrap(), []);
+        assert_eq!(events(&m), []);
+        let path = "/etc/systemd/system/signed.service";
+        assert!(m.store.baseline_hash(path).unwrap().is_some());
+
+        // Removing it again is pacman's doing too.
+        m.begin(20).unwrap();
+        fs::remove_file(&f).unwrap();
+        fs::remove_dir_all(t.0.join("var/lib/pacman/local/signed-1-1")).unwrap();
+        assert_eq!(m.end(21).unwrap(), []);
+        assert_eq!(events(&m), []);
+    }
+
+    #[test]
+    fn a_foreign_packages_scriptlet_output_needs_review_but_its_files_do_not() {
+        let t = pacman_tree();
+        let mut m = t.monitor();
+        m.begin(10).unwrap();
+        t.write("etc/systemd/system/listed.service", PLAIN);
+        t.write("etc/systemd/system/dropped.service", PLAIN);
+        install(
+            &t,
+            "aurthing",
+            "none",
+            true,
+            &["etc/systemd/system/listed.service"],
+        );
+        let notices = m.end(11).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].severity, "medium");
+        assert!(!notices[0].title.contains('/'));
+        let found = events(&m);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].record.path, "/etc/systemd/system/dropped.service");
+        assert_eq!(found[0].record.package.as_deref(), Some("aurthing"));
+        assert!(found[0].record.summary.contains("aurthing"));
+        assert!(found[0].record.detail_json.contains("scripts of aurthing"));
+    }
+
+    #[test]
+    fn a_signed_packages_scriptlet_output_raises_nothing_unless_it_looks_wrong() {
+        let t = pacman_tree();
+        let mut m = t.monitor();
+        m.begin(10).unwrap();
+        t.write("etc/systemd/system/enabled.service", PLAIN);
+        install(&t, "signed", "pgp", true, &[]);
+        assert_eq!(m.end(11).unwrap(), []);
+        let path = "/etc/systemd/system/enabled.service";
+        // Seen, not accepted.
+        assert!(m.store.seen(path).unwrap().is_some());
+        assert_eq!(m.store.baseline_hash(path).unwrap(), None);
+
+        m.begin(20).unwrap();
+        t.write("etc/systemd/system/bad.service", EVIL);
+        t.write(
+            "var/lib/pacman/local/signed-1-1/desc",
+            "%NAME%\nsigned\n\n%VERSION%\n1-1\n\n%VALIDATION%\npgp\n\n",
+        );
+        assert_eq!(m.end(21).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_untrusted_packages_hook_is_suspect_in_later_transactions() {
+        let t = pacman_tree();
+        install(
+            &t,
+            "aurhook",
+            "none",
+            false,
+            &["usr/share/libalpm/hooks/x.hook"],
+        );
+        let mut m = t.monitor();
+        m.begin(10).unwrap();
+        t.write("etc/systemd/system/later.service", PLAIN);
+        install(&t, "signed", "pgp", false, &[]);
+        assert_eq!(m.end(11).unwrap().len(), 1);
+        assert_eq!(events(&m)[0].record.package.as_deref(), Some("aurhook"));
+    }
+
+    #[test]
+    fn an_empty_or_abandoned_window_trusts_nothing() {
+        let t = pacman_tree();
+        let mut m = t.monitor();
+        // Nothing was installed: a write is judged as usual.
+        m.begin(10).unwrap();
+        t.write("etc/systemd/system/a.service", PLAIN);
+        assert_eq!(m.end(11).unwrap().len(), 1);
+        assert_eq!(m.end(12), None);
+
+        // Left open: the timeout judges as usual, even what a listed package brought.
+        let (id, _) = m.begin(20).unwrap();
+        t.write("etc/systemd/system/signed.service", PLAIN);
+        install(
+            &t,
+            "signed",
+            "pgp",
+            false,
+            &["etc/systemd/system/signed.service"],
+        );
+        assert_eq!(m.expire(id + 1, 700), None, "not the open window");
+        assert_eq!(m.expire(id, 700).unwrap().len(), 1);
+        assert_eq!(m.end(701), None);
+    }
+
+    #[test]
+    fn a_change_in_a_home_is_never_put_down_to_pacman() {
+        let t = pacman_tree();
+        let mut m = t.monitor();
+        m.begin(10).unwrap();
+        // The watcher has not reported it yet when the transaction ends.
+        t.write(
+            "home/alice/.config/autostart/x.desktop",
+            "[Desktop Entry]\nExec=/usr/bin/true\n",
+        );
+        install(&t, "signed", "pgp", true, &[]);
+        assert_eq!(m.end(11).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_window_survives_a_restart() {
+        let t = pacman_tree();
+        let mut m = t.monitor();
+        m.begin(10).unwrap();
+        drop(m);
+        t.write("etc/systemd/system/signed.service", PLAIN);
+        install(
+            &t,
+            "signed",
+            "pgp",
+            false,
+            &["etc/systemd/system/signed.service"],
+        );
+        let mut m = t.monitor(); // its first scan leaves the system locations alone
+        assert_eq!(events(&m), []);
+        assert_eq!(m.end(20).unwrap(), []);
         assert_eq!(events(&m), []);
     }
 }
