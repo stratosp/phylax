@@ -148,6 +148,12 @@ for member in BeginTransaction EndTransaction; do
     expect "root that is not pacman is refused $member" refused "$out"
 done
 
+# Only phylax-actiond may tell the daemon to reload.
+expect "user cannot Reload" denied "$(call "$plain" Reload)"
+out=$(call root Reload)
+grep -q "only phylax-actiond" <<<"$out" && out=refused
+expect "root that is not the helper is refused Reload" refused "$out"
+
 # An ordinary user must not be able to take the name over.
 if setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
     busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager --user=false call \
@@ -243,6 +249,12 @@ revert() {
 # ordinary user cannot even see a system event.
 expect "another account cannot revert a user's event" refused "$(revert "$wheeler" 101 "$wheel_gid")"
 expect "a user cannot revert a system event" unknown "$(revert "$plain" 102)"
+# Allow always needs a password, even for one's own file, and polkit is absent here.
+out=$(setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-groups \
+    busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
+    "$action" /io/github/stratosp/Phylax1/Action "$action" Allow ts 101 once 2>&1) || true
+grep -qi "not authorized" <<<"$out" && out=refused
+expect "the owner cannot allow without polkit" refused "$out"
 expect "the owner reverts their own event" ok "$(revert "$plain" 101)"
 expect "wheel reverts a system event" ok "$(revert "$wheeler" 102 "$wheel_gid")"
 for f in "$root/home/$plain/.bashrc" "$root/var/spool/cron/$plain"; do

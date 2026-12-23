@@ -93,7 +93,7 @@ async fn it_checks_the_request_then_exits_when_idle() {
     let e = proxy.allow(id, "sometimes").await.unwrap_err();
     assert_eq!(Failure::from_zbus(&e), Some(Failure::InvalidArgument));
     for result in [
-        proxy.allow(id, "once").await,
+        proxy.allow(id, "always").await,
         proxy.unblock_all().await,
         // Not a blocked write, and nothing recorded about what was there before.
         proxy.keep_blocked(id).await,

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use phylax_core::roots::Roots;
-use phylax_dbus::{ALLOW_SCOPES, ContractError};
+use phylax_dbus::ContractError;
 use phylax_store::{Event, Snapshots, Store, StoreError, Viewer};
 use zbus::message::Header;
 use zbus::{Connection, fdo, interface};
 
+use crate::allow::{self, Pending, Request};
 use crate::authz::{Caller, Operation, decide};
 use crate::idle::Activity;
 use crate::polkit::{Polkit, authorized};
@@ -22,6 +23,8 @@ pub struct Service {
     activity: Arc<Activity>,
     /// Held while a file or an event is being changed.
     acting: tokio::sync::Mutex<()>,
+    /// Approvals being asked about.
+    pending: Pending,
 }
 
 impl Service {
@@ -32,6 +35,7 @@ impl Service {
             database,
             activity,
             acting: tokio::sync::Mutex::new(()),
+            pending: Pending::default(),
         }
     }
 
@@ -180,7 +184,7 @@ fn not_implemented() -> ContractError {
 // a test below keeps them in step.
 #[interface(name = "io.github.stratosp.Phylax1.Action")]
 impl Service {
-    /// Allows the write behind an event, `once` or `always` (#75).
+    /// Allows the write behind an event, `once` or `always`.
     async fn allow(
         &self,
         event_id: u64,
@@ -189,21 +193,23 @@ impl Service {
         #[zbus(connection)] connection: &Connection,
     ) -> Result<(), ContractError> {
         let _busy = self.activity.start();
-        if !ALLOW_SCOPES.contains(&scope) {
-            return Err(ContractError::InvalidArgument(
-                "scope must be once or always".into(),
-            ));
-        }
         let caller = self.caller(&header, connection).await?;
-        let owner = self.event(caller, event_id)?.record.uid;
-        // No prompt for something that cannot be done yet: asking for a password and then
-        // failing would teach people to type it for nothing.
-        let decision = decide(caller, Operation::Allow, owner);
-        tracing::info!(
-            "Allow of event {event_id} by uid {}: {decision:?}; not implemented",
-            caller.uid
-        );
-        Err(not_implemented())
+        let sender = header
+            .sender()
+            .map_or_else(String::new, ToString::to_string);
+        let authority = Polkit(connection.clone());
+        let request = Request {
+            roots: &self.roots,
+            database: &self.database,
+            caller,
+            sender: &sender,
+            authority: &authority,
+            acting: &self.acting,
+        };
+        if allow::allow(&request, &self.pending, event_id, scope).await? {
+            allow::tell_daemon(connection).await?;
+        }
+        Ok(())
     }
 
     /// Restores the earlier version of the file an event is about.
