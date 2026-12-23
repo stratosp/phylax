@@ -14,7 +14,7 @@ use phylax_core::users;
 use phylax_store::{Event, FileMeta, Seen, Snapshots, Store};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::fsops::{Change, Current, MAX_BYTES, Target};
 
@@ -169,71 +169,153 @@ fn discard(snapshots: &Snapshots, copy: Option<&str>) {
     }
 }
 
-/// Does the change in a child running as `uid`, which has no other groups and no privileges.
-async fn as_user(
-    plan: &Plan,
-    (uid, gid): (u32, u32),
-    snapshots: &Snapshots,
-) -> Result<(Option<String>, FileMeta), String> {
-    let meta = restored_meta(plan, None);
-    let request = json!({
+/// A child running as the file's owner, with no other groups and no privileges.
+struct Owner {
+    child: Child,
+    to: ChildStdin,
+    from: BufReader<ChildStdout>,
+}
+
+// The shape `map_err` wants.
+#[allow(clippy::needless_pass_by_value)]
+fn lost(e: std::io::Error) -> String {
+    format!("lost the process working as the owner: {e}")
+}
+
+impl Owner {
+    fn start((uid, gid): (u32, u32)) -> Result<Self, String> {
+        let mut child = Command::new("/proc/self/exe")
+            .arg(CHILD_ARGUMENT)
+            .env_clear()
+            .current_dir("/")
+            .uid(uid)
+            .gid(gid)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("cannot start a process as the owner: {e}"))?;
+        let to = child.stdin.take().ok_or("no pipe to the child")?;
+        let from = BufReader::new(child.stdout.take().ok_or("no pipe from the child")?);
+        Ok(Self { child, to, from })
+    }
+
+    /// Sends the request and receives what is there.
+    async fn look(&mut self, request: &Value) -> Result<Option<Found>, String> {
+        self.to
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .map_err(lost)?;
+        let mut line = String::new();
+        self.from.read_line(&mut line).await.map_err(lost)?;
+        let found = &reply(&line)?["found"];
+        if found.is_null() {
+            return Ok(None);
+        }
+        // What the child says is the user's own data; only its size is not to be trusted.
+        let length = found["length"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n <= MAX_BYTES)
+            .ok_or("the child sent nonsense")?;
+        let mut bytes = vec![0; length];
+        self.from.read_exact(&mut bytes).await.map_err(lost)?;
+        Ok(Some(Found {
+            bytes,
+            link: found["link"] == true,
+        }))
+    }
+
+    /// Lets the child make the change. Returns the mode it used.
+    async fn go(&mut self) -> Result<Option<u32>, String> {
+        self.to.write_all(b"go\n").await.map_err(lost)?;
+        let mut line = String::new();
+        self.from.read_line(&mut line).await.map_err(lost)?;
+        Ok(reply(&line)?["mode"]
+            .as_u64()
+            .and_then(|m| u32::try_from(m).ok()))
+    }
+}
+
+async fn in_time<T>(talk: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(CHILD_TIMEOUT, talk)
+        .await
+        .unwrap_or_else(|_| Err("the process working as the owner did not answer".to_owned()))
+}
+
+fn request(plan: &Plan, (uid, gid): (u32, u32)) -> Result<Value, String> {
+    Ok(json!({
         "base": plan.base.to_str().ok_or("the home folder's name is not valid text")?,
         "relative": plan.relative.to_str(),
         "content": plan.content,
         "mode": plan.before.map(|m| m.mode),
         "uid": uid,
         "gid": gid,
-    });
-    let lost = |e: std::io::Error| format!("lost the process working as the owner: {e}");
-    let mut child = Command::new("/proc/self/exe")
-        .arg(CHILD_ARGUMENT)
-        .env_clear()
-        .current_dir("/")
-        .uid(uid)
-        .gid(gid)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("cannot start a process as the owner: {e}"))?;
+    }))
+}
+
+/// Does the change in a child running as the owner.
+async fn as_user(
+    plan: &Plan,
+    user: (u32, u32),
+    snapshots: &Snapshots,
+) -> Result<(Option<String>, FileMeta), String> {
+    let meta = restored_meta(plan, None);
+    let request = request(plan, user)?;
+    let mut owner = Owner::start(user)?;
     let mut copy = None;
-    let talk = async {
-        let mut to = child.stdin.take().ok_or("no pipe to the child")?;
-        let mut from = BufReader::new(child.stdout.take().ok_or("no pipe from the child")?);
-        to.write_all(format!("{request}\n").as_bytes())
-            .await
-            .map_err(lost)?;
-        let mut line = String::new();
-        from.read_line(&mut line).await.map_err(lost)?;
-        let found = reply(&line)?;
-        // What the child says is the user's own data; only its size is not to be trusted.
-        if !found["found"].is_null() {
-            let length = found["found"]["length"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|&n| n <= MAX_BYTES)
-                .ok_or("the child sent nonsense")?;
-            let mut bytes = vec![0; length];
-            from.read_exact(&mut bytes).await.map_err(lost)?;
-            copy = Some(snapshots.keep(&bytes).map_err(|e| e.to_string())?);
+    let result = in_time(async {
+        if let Some(found) = owner.look(&request).await? {
+            copy = Some(snapshots.keep(&found.bytes).map_err(|e| e.to_string())?);
         }
-        to.write_all(b"go\n").await.map_err(lost)?;
-        line.clear();
-        from.read_line(&mut line).await.map_err(lost)?;
-        let done = reply(&line)?;
-        let mode = done["mode"].as_u64().and_then(|m| u32::try_from(m).ok());
-        Ok::<_, String>(mode.unwrap_or(meta.mode))
-    };
-    let result = tokio::time::timeout(CHILD_TIMEOUT, talk)
-        .await
-        .unwrap_or_else(|_| Err("the process working as the owner did not answer".to_owned()));
+        Ok(owner.go().await?.unwrap_or(meta.mode))
+    })
+    .await;
+    let _ = owner.child.start_kill();
     match result {
-        Ok(mode) => Ok((copy, FileMeta { mode, uid, gid })),
+        Ok(mode) => Ok((
+            copy,
+            FileMeta {
+                mode,
+                uid: user.0,
+                gid: user.1,
+            },
+        )),
         Err(e) => {
             discard(snapshots, copy.as_deref());
             Err(e)
         }
     }
+}
+
+/// What is at the path now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The content of a file, or the target of a link.
+    pub bytes: Vec<u8>,
+    /// Whether it is a link.
+    pub link: bool,
+}
+
+/// Looks at the file `event` is about without changing it, as its owner if it is in a home.
+pub async fn look(roots: &Roots, event: &Event) -> Result<Option<Found>, String> {
+    let plan = place(roots, event)?;
+    let Some(user) = plan.user else {
+        let say = |e: std::io::Error| e.to_string();
+        let target = match Target::open(&plan.base, &plan.relative) {
+            Ok(target) => target,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(say(e)),
+        };
+        return Ok(target.current().map_err(say)?.map(|c| Found {
+            bytes: c.bytes,
+            link: c.link,
+        }));
+    };
+    let request = request(&plan, user)?;
+    let mut owner = Owner::start(user)?;
+    // Never told to go on, so it changes nothing.
+    in_time(owner.look(&request)).await
 }
 
 fn reply(line: &str) -> Result<Value, String> {
@@ -264,10 +346,18 @@ fn serve_child(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), 
     let request: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
     let text = |key: &str| request[key].as_str().ok_or("bad request");
     let number = |key: &str| request[key].as_u64().and_then(|n| u32::try_from(n).ok());
-    let target =
-        Target::open(Path::new(text("base")?), Path::new(text("relative")?)).map_err(say)?;
+    let target = match Target::open(Path::new(text("base")?), Path::new(text("relative")?)) {
+        Ok(target) => target,
+        // The folder is gone, so nothing is there.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && request["content"].is_null() => {
+            return writeln!(output, "{}", json!({ "found": null })).map_err(say);
+        }
+        Err(e) => return Err(say(e)),
+    };
     let now = target.current().map_err(say)?;
-    let found = now.as_ref().map(|c| json!({ "length": c.bytes.len() }));
+    let found = now
+        .as_ref()
+        .map(|c| json!({ "length": c.bytes.len(), "link": c.link }));
     writeln!(output, "{}", json!({ "found": found })).map_err(say)?;
     if let Some(c) = &now {
         output.write_all(&c.bytes).map_err(say)?;

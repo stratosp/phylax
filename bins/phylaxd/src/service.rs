@@ -156,6 +156,30 @@ impl Service {
         }
     }
 
+    /// `phylax-actiond` has changed the allow rules. Answering acknowledges it. Rules are
+    /// read from the database when they are needed, so there is nothing cached to drop.
+    async fn reload(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), ContractError> {
+        let refused = || ContractError::NotAuthorized("only phylax-actiond may do this".into());
+        let owner = fdo::DBusProxy::new(connection)
+            .await
+            .map_err(ContractError::ZBus)?
+            .get_name_owner(
+                phylax_dbus::ACTIOND_BUS_NAME
+                    .try_into()
+                    .map_err(|_| refused())?,
+            )
+            .await
+            .map_err(|_| refused())?;
+        if header.sender().map(zbus::names::UniqueName::as_str) != Some(owner.as_str()) {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
     /// Emitted when the posture results have changed.
     #[zbus(signal)]
     pub async fn posture_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;

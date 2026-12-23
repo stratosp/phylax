@@ -118,6 +118,9 @@ async fn a_pacman_hook_opens_the_window_and_nothing_else_can() {
     ] {
         assert_eq!(Failure::from_zbus(&e), Some(Failure::NotAuthorized), "{e}");
     }
+    // Only phylax-actiond may tell the daemon to reload.
+    let e = proxy.reload().await.unwrap_err();
+    assert_eq!(Failure::from_zbus(&e), Some(Failure::NotAuthorized), "{e}");
     assert!(!hook(&pacman, "EndTransaction"), "no window is open yet");
 
     assert!(hook(&pacman, "BeginTransaction"));
