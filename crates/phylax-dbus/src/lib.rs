@@ -196,7 +196,8 @@ pub trait Action {
     /// Keeps a blocked write blocked and records the decision, so it is not asked again.
     fn keep_blocked(&self, event_id: u64) -> zbus::Result<()>;
 
-    /// Drops every allow rule and leaves blocking on. For recovery. `wheel` only.
+    /// Switches blocking off until the daemon next starts, for when a block stops updates or
+    /// login (T07). Allow rules are kept. `wheel` only.
     fn unblock_all(&self) -> zbus::Result<()>;
 }
 

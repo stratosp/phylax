@@ -255,6 +255,22 @@ out=$(setpriv --reuid="$(id -u "$plain")" --regid="$(id -g "$plain")" --clear-gr
     "$action" /io/github/stratosp/Phylax1/Action "$action" Allow ts 101 once 2>&1) || true
 grep -qi "not authorized" <<<"$out" && out=refused
 expect "the owner cannot allow without polkit" refused "$out"
+# unblock-all (T07): administrators, with polkit (absent here); root at once.
+unblock() {
+    local user=$1 groups=${2:+--groups=$2} out
+    if out=$(setpriv --reuid="$(id -u "$user")" --regid="$(id -g "$user")" "${groups:---clear-groups}" \
+        busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" --no-pager call \
+        "$action" /io/github/stratosp/Phylax1/Action "$action" UnblockAll 2>&1); then
+        echo ok
+    elif grep -qi "not authorized\|only an administrator" <<<"$out"; then
+        echo refused
+    else
+        echo "error: $out"
+    fi
+}
+expect "an ordinary user cannot unblock-all" refused "$(unblock "$plain")"
+expect "wheel cannot unblock-all without polkit" refused "$(unblock "$wheeler" "$wheel_gid")"
+expect "root can unblock-all" ok "$(unblock root)"
 expect "the owner reverts their own event" ok "$(revert "$plain" 101)"
 expect "wheel reverts a system event" ok "$(revert "$wheeler" 102 "$wheel_gid")"
 for f in "$root/home/$plain/.bashrc" "$root/var/spool/cron/$plain"; do

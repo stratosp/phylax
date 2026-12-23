@@ -204,7 +204,7 @@ pub fn status_json(info: &StatusInfo, source: Source) -> String {
 }
 
 /// "never", "just now" or "N units ago".
-fn ago(now: u64, then: u64) -> String {
+pub fn ago(now: u64, then: u64) -> String {
     if then == 0 {
         return "never".into();
     }
@@ -221,7 +221,7 @@ fn ago(now: u64, then: u64) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-fn pretty(value: &Value) -> String {
+pub fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("a JSON value always serialises")
 }
 

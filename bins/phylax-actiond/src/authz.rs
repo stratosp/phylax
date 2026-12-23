@@ -41,7 +41,7 @@ pub enum Operation {
     Revert,
     /// Leave it blocked and stop asking.
     KeepBlocked,
-    /// Drop every allow rule.
+    /// Switch blocking off.
     UnblockAll,
 }
 
@@ -54,7 +54,7 @@ pub enum PolkitAction {
     AllowSystem,
     /// Act on something that is not the caller's: an administrator's password.
     ManageOthers,
-    /// Drop every allow rule: an administrator's password, every time.
+    /// Switch blocking off: an administrator's password, every time.
     UnblockAll,
 }
 
