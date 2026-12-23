@@ -16,7 +16,9 @@ cp -r /src /build
 cd /build/crates/phylax-bpf
 rm -rf target vendor
 ./build.sh vendor
-./build.sh build
+# As on a machine whose makepkg.conf optimises for its own CPU: the flags must not reach
+# the BPF build.
+RUSTFLAGS="-C target-cpu=native" ./build.sh build
 
 obj=target/bpfel-unknown-none/release/phylax-bpf
 sections=$(readelf -S -W "$obj")
