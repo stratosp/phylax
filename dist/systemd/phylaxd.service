@@ -1,5 +1,4 @@
-# Phylax core daemon. Hardening follows docs/ARCHITECTURE.md section 5; the BPF
-# capabilities arrive with M1.
+# Phylax core daemon. Hardening follows docs/ARCHITECTURE.md section 5 and ADR 0006.
 [Unit]
 Description=Phylax security daemon (read-only watcher)
 Documentation=https://github.com/stratosp/phylax
@@ -12,6 +11,9 @@ BusName=io.github.stratosp.Phylax1
 ExecStart=/usr/bin/phylaxd
 Restart=on-failure
 
+# Give large blocks back to the kernel when freed. Otherwise glibc raises this threshold by
+# itself and keeps some 14 MiB after loading the BPF programs.
+Environment=MALLOC_MMAP_THRESHOLD_=131072
 # Resource budget as a hard limit
 MemoryHigh=48M
 MemoryMax=64M
@@ -28,8 +30,8 @@ PrivateDevices=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes
 
-# Read every user's watched files, nothing more
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+# Read every user's watched files, and load the BPF-LSM programs (ADR 0006)
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_BPF CAP_PERFMON
 AmbientCapabilities=
 
 ProtectKernelTunables=yes
@@ -51,6 +53,8 @@ SystemCallFilter=~@privileged @resources
 # SQLite calls fchown() on the files it creates when it runs as root; @privileged would
 # otherwise kill the daemon on its first write. Later entries override earlier ones.
 SystemCallFilter=fchown
+# Loading and reading the BPF maps; @system-service does not include it.
+SystemCallFilter=bpf
 
 [Install]
 WantedBy=multi-user.target

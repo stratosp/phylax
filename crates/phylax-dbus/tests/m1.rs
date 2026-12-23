@@ -136,7 +136,7 @@ fn there_is_no_field_for_file_contents() {
 
 #[test]
 fn protection_modes_are_unchanged_and_the_alert_mode_is_fallback() {
-    assert_eq!(PROTECTION_MODES, ["blocking", "fallback", "off"]);
+    assert_eq!(PROTECTION_MODES, ["blocking", "audit", "fallback", "off"]);
     assert_eq!(PROTECTION_FALLBACK, "fallback");
 }
 

@@ -256,9 +256,8 @@ fn mode_color(mode: &str) -> Option<&'static str> {
 fn mode_description(mode: &str) -> Option<&'static str> {
     match mode {
         "blocking" => Some("untrusted writes to startup locations are blocked"),
-        "fallback" => {
-            Some("BPF-LSM is unavailable, so changes are detected and reverted instead of blocked")
-        }
+        "audit" => Some("watching and recording; nothing is blocked yet"),
+        "fallback" => Some("BPF-LSM blocking is not active; changes are detected and reported"),
         "off" => Some("no persistence protection is active"),
         _ => None,
     }

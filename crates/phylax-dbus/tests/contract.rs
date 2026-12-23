@@ -129,7 +129,7 @@ fn status_values_are_exactly_the_core_status_strings() {
 
 #[test]
 fn protection_modes_are_the_documented_three() {
-    assert_eq!(PROTECTION_MODES, ["blocking", "fallback", "off"]);
+    assert_eq!(PROTECTION_MODES, ["blocking", "audit", "fallback", "off"]);
 }
 
 /// A minimal in-process daemon: fixed answers, and `RefreshPosture` emits the signal.

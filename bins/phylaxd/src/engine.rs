@@ -38,6 +38,8 @@ pub struct Engine {
     config: Config,
     store: Mutex<Store>,
     keep_runs: usize,
+    /// What `GetStatus` reports.
+    protection: Mutex<&'static str>,
 }
 
 impl Engine {
@@ -48,6 +50,7 @@ impl Engine {
             config,
             store: Mutex::new(store),
             keep_runs: KEEP_RUNS,
+            protection: Mutex::new(PROTECTION_OFF),
         }
     }
 
@@ -61,6 +64,18 @@ impl Engine {
     /// Whether the posture module is switched on in the configuration.
     pub fn posture_enabled(&self) -> bool {
         self.config.modules.posture
+    }
+
+    /// Records the protection mode `GetStatus` reports: one of `phylax_dbus`'s
+    /// `PROTECTION_*` names. It is `off` until this is called.
+    pub fn set_protection(&self, mode: &'static str) {
+        *self.protection() = mode;
+    }
+
+    fn protection(&self) -> MutexGuard<'_, &'static str> {
+        self.protection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -103,10 +118,7 @@ impl Engine {
         let last_posture_run = self.store().latest_posture()?.map_or(0, |(ts, _)| ts);
         Ok(StatusInfo {
             version: phylax_core::VERSION.to_owned(),
-            // M0 has no persistence protection at all, so "blocking" or "fallback" would
-            // claim protection that does not exist. The BPF-LSM blocking programs and the
-            // alert-and-revert fallback arrive in M1; this is where the mode is chosen then.
-            protection_mode: PROTECTION_OFF.to_owned(),
+            protection_mode: (*self.protection()).to_owned(),
             modules: [
                 ("posture", m.posture),
                 ("persistence", m.persistence),

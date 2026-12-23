@@ -83,11 +83,19 @@ pub const PROTECTION_BLOCKING: &str = "blocking";
 /// the "alert" mode: `ProtectionChanged` uses the same three names as `GetStatus`.
 pub const PROTECTION_FALLBACK: &str = "fallback";
 
+/// [`StatusInfo::protection_mode`]: BPF-LSM programs are loaded and record what they would
+/// refuse, but block nothing.
+pub const PROTECTION_AUDIT: &str = "audit";
 /// [`StatusInfo::protection_mode`]: the persistence monitor is switched off.
 pub const PROTECTION_OFF: &str = "off";
 
 /// Every valid [`StatusInfo::protection_mode`] value.
-pub const PROTECTION_MODES: [&str; 3] = [PROTECTION_BLOCKING, PROTECTION_FALLBACK, PROTECTION_OFF];
+pub const PROTECTION_MODES: [&str; 4] = [
+    PROTECTION_BLOCKING,
+    PROTECTION_AUDIT,
+    PROTECTION_FALLBACK,
+    PROTECTION_OFF,
+];
 
 /// Every valid [`PostureItem::status`] value: the lowercase `Display` strings of
 /// `phylax_core::Status`.
