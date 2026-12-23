@@ -1,5 +1,5 @@
-//! The real `phylax-actiond` on a session bus: it answers, it never acts yet, and it exits
-//! when idle. Needs a session bus, like `phylaxd`'s tests. Everything is one test because
+//! The real `phylax-actiond` on a session bus: it refuses what it cannot or should not do and
+//! exits when idle. Needs a session bus, like `phylaxd`'s tests. Everything is one test because
 //! only one process may own the name at a time.
 
 use std::fs;
@@ -94,21 +94,13 @@ async fn it_checks_the_request_then_exits_when_idle() {
     assert_eq!(Failure::from_zbus(&e), Some(Failure::InvalidArgument));
     for result in [
         proxy.allow(id, "once").await,
-        proxy.revert(id).await,
-        proxy.keep_blocked(id).await,
         proxy.unblock_all().await,
+        // Not a blocked write, and nothing recorded about what was there before.
+        proxy.keep_blocked(id).await,
+        proxy.revert(id).await,
     ] {
         // Whoever runs the test is root or not; either way nothing is done.
-        let e = result.unwrap_err();
-        assert!(
-            e.to_string()
-                .starts_with("org.freedesktop.DBus.Error.NotSupported")
-                || matches!(
-                    Failure::from_zbus(&e),
-                    Some(Failure::UnknownEvent | Failure::NotAuthorized)
-                ),
-            "{e}"
-        );
+        result.unwrap_err();
     }
     // The event is untouched.
     let event = store

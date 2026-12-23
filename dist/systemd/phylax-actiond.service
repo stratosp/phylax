@@ -1,5 +1,4 @@
 # Phylax privileged helper, started by D-Bus when a method is called; exits after 60 s idle.
-# Revert (#72) and Allow (#75) will need to open up exactly what they write to.
 [Unit]
 Description=Phylax privileged action helper
 Documentation=https://github.com/stratosp/phylax
@@ -11,19 +10,22 @@ Type=dbus
 BusName=io.github.stratosp.Phylax1.Action
 ExecStart=/usr/bin/phylax-actiond
 
-# Read-only system, writable state only
+# Read-only system, except the state and the startup locations Revert changes. A location
+# added under [watch] elsewhere cannot be reverted unless it is added here with a drop-in.
 StateDirectory=phylax
 StateDirectoryMode=0750
 UMask=0077
 ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=/var/lib/phylax
+ReadWritePaths=/var/lib/phylax /etc -/usr/lib/systemd -/var/spool/cron -/home -/root
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes
 
-CapabilityBoundingSet=
+# SETUID, SETGID: change home files as their owner, never as root (T14).
+# CHOWN: give a restored system file back to a non-root owner (user crontabs).
+# DAC_READ_SEARCH: read such a file to keep a copy of it.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_READ_SEARCH
 AmbientCapabilities=
 
 ProtectKernelTunables=yes
@@ -45,5 +47,7 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 # SQLite calls fchown() on the files it creates when it runs as root.
 SystemCallFilter=fchown
+# The child that becomes a file's owner.
+SystemCallFilter=setgroups setgid setuid
 
 MemoryMax=64M

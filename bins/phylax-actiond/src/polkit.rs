@@ -1,8 +1,5 @@
 //! Asking polkit. Behind a trait so authorization is tested without a polkit.
 
-// Nothing calls polkit until Revert (#72) and Allow (#75) do; the tests exercise it.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::future::Future;
 

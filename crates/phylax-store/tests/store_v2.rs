@@ -85,8 +85,8 @@ fn rule(key: AllowKey, scope: Scope) -> NewAllowRule {
 fn a_fresh_database_reaches_v2_with_the_new_tables() {
     let dir = TempDir::new("fresh");
     let store = Store::open(dir.db()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 3);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(SCHEMA_VERSION, 4);
     drop(store);
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
     let cols = |table: &str| -> Vec<String> {
@@ -114,7 +114,8 @@ fn a_fresh_database_reaches_v2_with_the_new_tables() {
             "package",
             "tier",
             "blocked",
-            "prev_snapshot"
+            "prev_snapshot",
+            "removed_snapshot"
         ]
     );
     assert_eq!(
@@ -178,7 +179,7 @@ fn upgrading_a_v1_database_keeps_every_row() {
         .unwrap();
     }
     let store = Store::open(dir.db()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
     assert_eq!(store.latest_posture().unwrap().unwrap().1.len(), 1);
     let old = store
         .get_event(7, Viewer::All)
@@ -881,4 +882,59 @@ fn only_an_unresolved_event_changes_state_or_content() {
     );
     assert!(!store.update_open_event(id, &e).unwrap());
     assert!(open(&store).is_none());
+}
+
+#[test]
+fn a_kept_copy_takes_any_content_and_goes_with_its_event() {
+    use phylax_store::{FileMeta, MAX_KEPT_BYTES, Seen, Snapshots, Store};
+
+    let dir = std::env::temp_dir().join(format!("phylax-store-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let snapshots = Snapshots::open(dir.join("snapshots")).unwrap();
+    let store = Store::open(dir.join("state.db")).unwrap();
+    let name = snapshots.keep(b"\0binary").unwrap();
+    assert_eq!(snapshots.read(&name).unwrap().unwrap(), b"\0binary");
+    snapshots.keep(&vec![0; MAX_KEPT_BYTES + 1]).unwrap_err();
+
+    let id = store
+        .record_event(&NewEvent {
+            ts: 1,
+            kind: "persistence".into(),
+            path: "/etc/x".into(),
+            severity: "low".into(),
+            summary: "s".into(),
+            detail_json: "{}".into(),
+            state: "new".into(),
+            uid: Some(0),
+            program: None,
+            package: None,
+            tier: None,
+            blocked: false,
+            prev_snapshot: None,
+        })
+        .unwrap();
+    assert_eq!(store.removed_copy(id).unwrap(), None);
+    store.set_reverted(id, Some(&name)).unwrap();
+    assert_eq!(
+        store.removed_copy(id).unwrap().as_deref(),
+        Some(name.as_str())
+    );
+    store
+        .prune_events(EVENT_RETENTION_SECS + 2, &snapshots)
+        .unwrap();
+    assert_eq!(snapshots.read(&name).unwrap(), None);
+
+    let seen = Seen {
+        blake3: "h".into(),
+        snapshot: None,
+        meta: Some(FileMeta {
+            mode: 0o600,
+            uid: 1000,
+            gid: 100,
+        }),
+    };
+    store.put_seen("/etc/x", &seen).unwrap();
+    assert_eq!(store.seen("/etc/x").unwrap(), Some(seen));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
