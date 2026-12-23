@@ -91,6 +91,14 @@ fn taint(state: *mut TaskState, kind: u8, id: *const FileId) {
     }
 }
 
+/// Creates the current task's record if it has none. Hooks call this before
+/// [`crate::judge::decide`] rather than from inside it: the walk up the parents needs its own
+/// stack, and the two together pass the kernel's 512-byte limit.
+#[inline(always)]
+pub fn ensure_record() {
+    let _ = current_record();
+}
+
 /// The record of the current task, created on first use; null if it could not be created.
 #[inline(always)]
 pub fn current_record() -> *mut TaskRecord {
@@ -105,8 +113,8 @@ pub fn current_record() -> *mut TaskRecord {
     }
 }
 
-/// Creates the record of a task that existed before the programs attached: its seed if
-/// `phylaxd` gave it one, otherwise unknown (untrusted for the blocked tier).
+/// Creates the record of a task that existed before the programs attached: its seed if user
+/// space gave it one, otherwise what [`derive`] finds by looking at its parents.
 #[inline(never)]
 fn adopt(task: u64) {
     let record = scratch();
@@ -120,15 +128,234 @@ fn adopt(task: u64) {
     let tgid = (bpf_get_current_pid_tgid() >> 32) as u32;
     let started = ptr_field(task, &off::OFF_TASK_STRUCT_GROUP_LEADER)
         .and_then(|leader| u64_at(leader + get(&off::OFF_TASK_STRUCT_START_BOOTTIME)));
-    if let Some(started) = started {
-        let key = SeedKey::new(tgid, started / NS_PER_TICK);
-        if let Some(seed) = SEED.get_ptr(&key) {
-            copy_state(cur, seed);
-            copy_state(next, seed);
-        }
+    let seed = started.and_then(|s| SEED.get_ptr(&SeedKey::new(tgid, s / NS_PER_TICK)));
+    match seed {
+        Some(seed) => copy_state(cur, seed),
+        None => derive(task, record),
     }
+    clear_state(next);
+    copy_state(next, cur);
     // SAFETY: as above; the helper copies the value out of the scratch slot.
     let _ = TASKS.insert(&task, unsafe { &*record }, 0);
+}
+
+/// How many processes, the task's own included, [`derive`] looks at.
+const MAX_ANCESTORS: u32 = 16;
+
+/// What [`derive`] has found so far. It lives in the scratch slot, in the `next` state that is
+/// overwritten afterwards: the verifier does not track what is in map memory, so the walk's
+/// states do not multiply with every level (on the stack they pass its million-instruction
+/// limit).
+struct Walk {
+    /// [`task_flag`] bits granted by the programs seen.
+    flags: *mut u8,
+    /// Level of the culprit plus one; zero for none.
+    blamed: *mut u32,
+    /// Level of an interpreter still waiting for a terminal above it, plus one; zero for none.
+    unmet: *mut u32,
+    /// Non-zero once the chain was followed to its end.
+    done: *mut u32,
+    /// The waiting interpreter.
+    waiting: *mut FileId,
+}
+
+/// Volatile, so the compiler keeps these in the map and not in registers.
+#[inline(always)]
+fn load<T: Copy>(at: *const T) -> T {
+    // SAFETY: every `Walk` pointer points into the live scratch slot.
+    unsafe { core::ptr::read_volatile(at) }
+}
+
+/// See [`load`].
+#[inline(always)]
+fn store<T>(at: *mut T, value: T) {
+    // SAFETY: as [`load`].
+    unsafe { core::ptr::write_volatile(at, value) }
+}
+
+#[inline(always)]
+fn walk_of(record: *mut TaskRecord) -> Walk {
+    // SAFETY: `record` is this CPU's scratch slot, a live map value for this program run.
+    unsafe {
+        Walk {
+            flags: &raw mut (*record).next.flags,
+            blamed: &raw mut (*record).next.pad2,
+            unmet: &raw mut (*record).next.culprit.ctime_nsec,
+            done: &raw mut (*record).next.culprit.pad,
+            waiting: &raw mut (*record).next.script,
+        }
+    }
+}
+
+/// The chain rule for a process nobody watched being started (ADR 0007 section 7 and the
+/// addendum for #68): each program from this one up to the first process must be in the
+/// trusted set. An interpreter (what it is running cannot be told) counts only with a
+/// terminal on standard input and a terminal program above it. A parent that already has a
+/// record stands for everything above it. A chain that cannot be followed to its end is not
+/// trusted. The culprit is the untrusted program nearest the root, as at exec.
+///
+/// Parents that have exited are not seen: their children were handed to another process.
+///
+/// `record` is the scratch slot: the answer is built in `cur`.
+#[inline(never)]
+fn derive(task: u64, record: *mut TaskRecord) {
+    let walk = walk_of(record);
+    let mut at = task;
+    for level in 0..MAX_ANCESTORS {
+        at = step(at, record, level);
+        if at == 0 {
+            break;
+        }
+    }
+    // SAFETY: `record` is this CPU's scratch slot, a live map value for this program run.
+    let cur = unsafe { &raw mut (*record).cur };
+    let unmet = load(walk.unmet);
+    let mut blamed = load(walk.blamed);
+    if unmet > blamed {
+        blamed = unmet;
+        // SAFETY: `cur` and `walk.waiting` point into the scratch slot.
+        unsafe {
+            (*cur).culprit_kind = culprit_kind::INTERPRETER;
+            copy_id(&raw mut (*cur).culprit, walk.waiting);
+        }
+    }
+    let flags = load(walk.flags);
+    // SAFETY: `cur` points into the scratch slot.
+    unsafe {
+        if blamed != 0 {
+            (*cur).trust = trust::UNTRUSTED;
+            (*cur).flags = flags & task_flag::TAINTED;
+        } else if load(walk.done) != 0 {
+            (*cur).trust = trust::TRUSTED;
+            (*cur).flags = flags;
+        }
+        // Otherwise unknown, which the decision treats as untrusted.
+    }
+}
+
+/// Looks at one process of the chain and returns its parent, or zero to stop.
+#[inline(never)]
+fn step(at: u64, record: *mut TaskRecord, level: u32) -> u64 {
+    let walk = walk_of(record);
+    let Some(leader) = ptr_field(at, &off::OFF_TASK_STRUCT_GROUP_LEADER) else { return 0 };
+    // No address space: a kernel thread, which is where every chain starts.
+    if ptr_field(leader, &off::OFF_TASK_STRUCT_MM) == Some(0) {
+        store(walk.done, 1);
+        return 0;
+    }
+    if level > 0
+        && let Some(known) = TASKS.get_ptr(&leader)
+        && inherit(record, &walk, known, level)
+    {
+        return 0;
+    }
+    let mut image = Image { id: FileId::default(), flags: 0, trusted: false };
+    if !read_exe(leader, &mut image) {
+        return 0;
+    }
+    let mut flags = load(walk.flags);
+    if image.flags & exec_flag::TERMINAL != 0 {
+        flags |= task_flag::TERMINAL;
+        store(walk.unmet, 0);
+    }
+    if image.flags & exec_flag::BROKER != 0 {
+        flags |= task_flag::BROKER;
+    }
+    if image.flags & exec_flag::PACMAN != 0 {
+        flags |= task_flag::PACMAN;
+    }
+    let interpreter = image.flags & exec_flag::INTERP != 0;
+    if !image.trusted || (interpreter && !kread::stdin_is_tty(leader)) {
+        let kind = if image.trusted {
+            culprit_kind::INTERPRETER
+        } else {
+            culprit_kind::EXECUTABLE
+        };
+        store(walk.blamed, level + 1);
+        // SAFETY: `record` is a live map value for this program run.
+        unsafe {
+            (*record).cur.culprit_kind = kind;
+            copy_id(&raw mut (*record).cur.culprit, &raw const image.id);
+        }
+    } else if interpreter {
+        if level == 0 {
+            flags |= task_flag::INTERACTIVE;
+        }
+        store(walk.unmet, level + 1);
+        copy_id(walk.waiting, &raw const image.id);
+    }
+    store(walk.flags, flags);
+    ptr_field(leader, &off::OFF_TASK_STRUCT_REAL_PARENT).unwrap_or(0)
+}
+
+/// Takes over what an already recorded parent says. False if it says nothing (unknown).
+#[inline(never)]
+fn inherit(record: *mut TaskRecord, walk: &Walk, known: *const TaskRecord, level: u32) -> bool {
+    // SAFETY: `known` is a live map value for this program run.
+    let state = unsafe { &raw const (*known).cur };
+    let (chain, theirs, kind) =
+        // SAFETY: as above.
+        unsafe { ((*state).trust, (*state).flags, (*state).culprit_kind) };
+    if chain == trust::UNTRUSTED {
+        store(walk.blamed, level + 1);
+        store(walk.flags, load(walk.flags) | (theirs & task_flag::TAINTED));
+        // SAFETY: `record` and `state` point into live map values.
+        unsafe {
+            (*record).cur.culprit_kind = kind;
+            copy_id(&raw mut (*record).cur.culprit, &raw const (*state).culprit);
+        }
+    } else if chain == trust::TRUSTED {
+        let granted = theirs & (task_flag::TERMINAL | task_flag::BROKER | task_flag::PACMAN);
+        if theirs & task_flag::TERMINAL != 0 {
+            store(walk.unmet, 0);
+        }
+        store(walk.flags, load(walk.flags) | granted);
+    } else {
+        return false;
+    }
+    store(walk.done, 1);
+    true
+}
+
+/// Reads the program `task` is running. False if it cannot be read.
+#[inline(never)]
+fn read_exe(task: u64, out: &mut Image) -> bool {
+    let inode = ptr_field(task, &off::OFF_TASK_STRUCT_MM)
+        .and_then(|mm| ptr_field(mm, &off::OFF_MM_STRUCT_EXE_FILE))
+        .and_then(|file| ptr_field(file, &off::OFF_FILE_F_INODE));
+    match inode {
+        Some(inode) => read_inode(inode, out),
+        None => false,
+    }
+}
+
+/// Whether the program in `inode` is trusted, and with what flags (ADR 0007 section 2).
+#[inline(never)]
+fn read_inode(inode: u64, out: &mut Image) -> bool {
+    let Some((dev, ino)) = identity(inode) else {
+        return false;
+    };
+    out.id = file_id(inode, dev, ino);
+    let uid = u32_at(inode + get(&off::OFF_INODE_I_UID));
+    let mode = u32_at(inode + get(&off::OFF_INODE_I_MODE));
+    let nlink = u32_at(inode + get(&off::OFF_INODE_I_NLINK));
+    let (Some(uid), Some(mode), Some(nlink)) = (uid, mode, nlink) else { return false };
+    let key = ExecKey::new(dev, ino);
+    out.flags = 0;
+    out.trusted = false;
+    if let Some(listed) = TRUSTED_EXEC.get_ptr(&key) {
+        // SAFETY: the pointer comes from a map lookup, valid for this program run.
+        let (flags, generation) = unsafe { ((*listed).flags, (*listed).generation) };
+        out.flags = flags;
+        // Defence in depth against a stale map (ADR 0007 section 2): the kernel re-checks
+        // that the file is root's, closed to group and others, still has a name (a deleted
+        // or `memfd` executable has none), and is the generation that was listed, if one was.
+        out.trusted = uid == 0
+            && (mode & 0o022) == 0
+            && nlink > 0
+            && (generation == 0 || generation == out.id.generation);
+    }
+    true
 }
 
 /// This CPU's scratch record, or null. New records are built here and copied into `TASKS`: a
@@ -202,28 +429,7 @@ pub fn on_free(task: u64) {
 fn read_image(bprm: u64, out: &mut Image) -> bool {
     let Some(file) = ptr_field(bprm, &off::OFF_BINPRM_FILE) else { return false };
     let Some(inode) = ptr_field(file, &off::OFF_FILE_F_INODE) else { return false };
-    let Some((dev, ino)) = identity(inode) else { return false };
-    out.id = file_id(inode, dev, ino);
-    let uid = u32_at(inode + get(&off::OFF_INODE_I_UID));
-    let mode = u32_at(inode + get(&off::OFF_INODE_I_MODE));
-    let nlink = u32_at(inode + get(&off::OFF_INODE_I_NLINK));
-    let (Some(uid), Some(mode), Some(nlink)) = (uid, mode, nlink) else { return false };
-    let key = ExecKey::new(dev, ino);
-    out.flags = 0;
-    out.trusted = false;
-    if let Some(listed) = TRUSTED_EXEC.get_ptr(&key) {
-        // SAFETY: the pointer comes from a map lookup, valid for this program run.
-        let (flags, generation) = unsafe { ((*listed).flags, (*listed).generation) };
-        out.flags = flags;
-        // Defence in depth against a stale map (ADR 0007 section 2): the kernel re-checks
-        // that the file is root's, closed to group and others, still has a name (a deleted
-        // or `memfd` executable has none), and is the generation that was listed, if one was.
-        out.trusted = uid == 0
-            && (mode & 0o022) == 0
-            && nlink > 0
-            && (generation == 0 || generation == out.id.generation);
-    }
-    true
+    read_inode(inode, out)
 }
 
 /// Is the process an interactive shell the rule trusts: a terminal ancestor, no arguments, and
@@ -296,12 +502,11 @@ pub fn on_check(bprm: u64) {
     if record.is_null() {
         return;
     }
-    let interp = u64_at(bprm + get(&off::OFF_BINPRM_INTERP));
-    let filename = u64_at(bprm + get(&off::OFF_BINPRM_FILENAME));
-    let later_stage = match (interp, filename) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    };
+    // Zero for a failed read, not an `Option`: the compiler may leave the payload of a `None`
+    // undefined and still compare it, which the verifier rejects.
+    let interp = u64_at(bprm + get(&off::OFF_BINPRM_INTERP)).unwrap_or(0);
+    let filename = u64_at(bprm + get(&off::OFF_BINPRM_FILENAME)).unwrap_or(0);
+    let later_stage = interp != 0 && filename != 0 && interp != filename;
     // SAFETY: `record` is a live map value for this program run.
     let next = unsafe { &raw mut (*record).next };
     if !later_stage {
@@ -407,7 +612,10 @@ pub fn on_ptrace(child: u64, mode: u32) {
 /// `culprit_kind` to report. `culprit` is filled in when the answer is not [`ALLOW_TRUSTED`].
 #[inline(never)]
 pub fn standing(task: u64, pacman_window: bool, culprit: &mut FileId) -> u32 {
-    let record = current_record();
+    let record: *const TaskRecord = match TASKS.get_ptr(&task) {
+        Some(found) => found,
+        None => core::ptr::null(),
+    };
     if record.is_null() {
         *culprit = kread::current_exe(task);
         return u32::from(culprit_kind::EXECUTABLE) << 8;

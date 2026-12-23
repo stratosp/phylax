@@ -165,16 +165,13 @@ enum Loaded {
 }
 
 fn load_programs(roots: &Roots, watch: &Watch, state_dir: &Path, out: &mpsc::Sender<Loaded>) {
-    match bpf::start::attach(roots, watch) {
-        Ok(mut hooks) => {
+    match bpf::start::attach(roots, watch, state_dir) {
+        Ok(hooks) => {
+            let _ = out.blocking_send(Loaded::Hooks(Box::new(hooks)));
             let _ = out.blocking_send(Loaded::Mode(
                 PROTECTION_AUDIT,
                 "the kernel programs are recording; nothing is blocked".to_owned(),
             ));
-            if let Err(e) = bpf::start::trust_programs(roots, state_dir, &mut hooks) {
-                warn!("cannot list the trusted programs: {e}");
-            }
-            let _ = out.blocking_send(Loaded::Hooks(Box::new(hooks)));
         }
         Err(reason) => {
             let _ = out.blocking_send(Loaded::Mode(PROTECTION_FALLBACK, reason));

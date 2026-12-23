@@ -56,10 +56,12 @@ fn aya_err(e: &dyn fmt::Display) -> LoadError {
     LoadError::Aya(e.to_string())
 }
 
-/// A loaded object with its hooks attached, and the maps to steer it.
+/// A loaded object, its hooks (attached by [`Hooks::attach`]) and the maps to steer it.
 pub struct Hooks {
     /// Keeps the programs (and so their attachments) alive.
-    _ebpf: Ebpf,
+    ebpf: Ebpf,
+    /// Programs loaded and waiting to be attached, with whether each is required.
+    pending: Vec<(&'static str, bool)>,
     /// Hooks that were attached.
     pub attached: Vec<&'static str>,
     /// Optional hooks the kernel does not have, with the reason.
@@ -76,11 +78,13 @@ pub struct Hooks {
     counters: PerCpuArray<MapData, u64>,
 }
 
-/// Loads `object`, resolving offsets from the BTF at `kernel_btf`, and attaches the hooks.
+/// Loads `object`, resolving offsets from the BTF at `kernel_btf`. Nothing is attached yet:
+/// fill the maps first, then call [`Hooks::attach`], so that no decision is made on a half
+/// filled trusted set (ADR 0007 section 7).
 ///
 /// # Errors
 /// [`LoadError`] naming the first step that failed. If an offset cannot be resolved nothing is
-/// loaded; if a required hook cannot be loaded or attached, the error carries the verifier log.
+/// loaded; if a required hook cannot be loaded, the error carries the verifier log.
 pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let btf =
         Btf::parse(std::fs::read(kernel_btf).map_err(LoadError::Read)?).map_err(LoadError::Btf)?;
@@ -97,7 +101,7 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     }
     let mut ebpf = loader.load_file(object).map_err(|e| aya_err(&e))?;
 
-    let mut attached = Vec::new();
+    let mut pending = Vec::new();
     let mut skipped = Vec::new();
     for &(_, name, required) in hook::ALL {
         let outcome = (|| -> Result<(), String> {
@@ -108,11 +112,10 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
                 .map_err(|e| format!("{e}"))?;
             // Debug, not Display: the verifier log is only in the Debug form.
             program.load(name, &kernel).map_err(|e| format!("{e:?}"))?;
-            program.attach().map_err(|e| format!("{e:?}"))?;
             Ok(())
         })();
         match outcome {
-            Ok(()) => attached.push(name),
+            Ok(()) => pending.push((name, required)),
             Err(why) if required => return Err(LoadError::Aya(format!("hook {name}: {why}"))),
             Err(why) => skipped.push((name, why.lines().next().unwrap_or("").to_owned())),
         }
@@ -133,8 +136,9 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let events = RingBuf::try_from(take("EVENTS")?).map_err(|e| aya_err(&e))?;
     let counters = PerCpuArray::try_from(take("COUNTERS")?).map_err(|e| aya_err(&e))?;
     Ok(Hooks {
-        _ebpf: ebpf,
-        attached,
+        ebpf,
+        pending,
+        attached: Vec::new(),
         skipped,
         config,
         watch,
@@ -150,6 +154,37 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
 }
 
 impl Hooks {
+    /// Attaches every loaded program. From here on the kernel calls them, in the mode that was
+    /// set.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if a required hook cannot be attached; drop the value to detach the
+    /// others.
+    pub fn attach(&mut self) -> Result<(), LoadError> {
+        for (name, required) in std::mem::take(&mut self.pending) {
+            let outcome = (|| -> Result<(), String> {
+                let program: &mut Lsm = self
+                    .ebpf
+                    .program_mut(name)
+                    .ok_or_else(|| "the object has no such program".to_owned())?
+                    .try_into()
+                    .map_err(|e| format!("{e}"))?;
+                program.attach().map_err(|e| format!("{e:?}"))?;
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => self.attached.push(name),
+                Err(why) if required => {
+                    return Err(LoadError::Aya(format!("hook {name}: {why}")));
+                }
+                Err(why) => self
+                    .skipped
+                    .push((name, why.lines().next().unwrap_or("").to_owned())),
+            }
+        }
+        Ok(())
+    }
+
     /// Sets the protection mode (`phylax_bpf_abi::mode`).
     ///
     /// # Errors
@@ -440,6 +475,9 @@ mod tests {
             let mut hooks = load(&object_path(), Path::new(BTF)).unwrap_or_else(|e| {
                 panic!("load failed:\n{e}");
             });
+            hooks
+                .attach()
+                .unwrap_or_else(|e| panic!("attach failed:\n{e}"));
             let (d, i) = ident(&root.join("w"));
             hooks.watch(d, i, val(W_DIR, kind::DIR)).unwrap();
             let (d, i) = ident(&root.join("f/watched"));
@@ -807,8 +845,9 @@ mod tests {
     }
 
     #[test]
-    fn a_process_nobody_seeded_is_untrusted_and_blames_what_it_ran() {
-        // T02, appendix case 21: unknown means untrusted, even for a listed program.
+    fn a_process_nobody_saw_start_is_untrusted_if_its_parents_are() {
+        // T02, appendix case 21: listing `cp` does not help when what runs it is not listed;
+        // the blame goes to the unlisted program nearest the root, here the first process.
         with_fixture(|f| {
             let Some(cp) = bin("cp") else { return };
             f.trust(&cp, 0);
@@ -817,7 +856,30 @@ mod tests {
             ));
             assert!(!f.p("w/copied").exists());
             let e = f.first_refusal();
-            assert_blames(&e, &cp, culprit_kind::EXECUTABLE);
+            let first = fs::canonicalize("/proc/1/exe").unwrap();
+            assert_blames(&e, &first, culprit_kind::EXECUTABLE);
+        });
+    }
+
+    #[test]
+    fn a_process_nobody_saw_start_is_trusted_if_it_and_its_parents_are() {
+        // ADR 0007 section 7: trust is worked out in the kernel from the parents' programs.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust(&cp, 0);
+            let mut pid = std::process::id();
+            while pid > 0 {
+                let exe = fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+                // Listed without flags, so a shell among them needs no terminal here.
+                f.trust(&exe, 0);
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+                let after_name = &stat[stat.rfind(')').unwrap() + 2..];
+                pid = after_name.split(' ').nth(1).unwrap().parse().unwrap();
+            }
+            assert!(succeeded(
+                Command::new(&cp).arg(f.p("u/free")).arg(f.p("w/copied"))
+            ));
+            assert!(f.p("w/copied").exists());
         });
     }
 

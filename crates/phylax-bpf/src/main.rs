@@ -42,12 +42,19 @@ const NO_HIT: Hit = Hit {
     ino: 0,
 };
 
+/// Makes sure the task has a trust record, then decides.
+#[inline(always)]
+fn judged(hook_id: u8, hit: &judge::Hit, dentry: u64) -> i32 {
+    trust::ensure_record();
+    judge::decide(hook_id, hit, dentry)
+}
+
 /// Judges an operation on an existing object.
 #[inline(always)]
 fn on_existing(hook_id: u8, dentry: u64, ancestors: bool) -> i32 {
     let mut hit = NO_HIT;
     if judge::existing(dentry, ancestors, &mut hit) {
-        judge::decide(hook_id, &hit, dentry)
+        judged(hook_id, &hit, dentry)
     } else {
         0
     }
@@ -58,7 +65,7 @@ fn on_existing(hook_id: u8, dentry: u64, ancestors: bool) -> i32 {
 fn on_new(hook_id: u8, dir: u64, dentry: u64) -> i32 {
     let mut hit = NO_HIT;
     if judge::new_entry(dir, dentry, &mut hit) {
-        judge::decide(hook_id, &hit, dentry)
+        judged(hook_id, &hit, dentry)
     } else {
         0
     }
@@ -93,7 +100,7 @@ pub fn file_permission(ctx: LsmContext) -> i32 {
     let Some(inode) = ptr_field(file, &off::OFF_FILE_F_INODE) else { return 0 };
     let mut hit = NO_HIT;
     if judge::inode_only(inode, &mut hit) {
-        judge::decide(hook::FILE_PERMISSION, &hit, file_dentry(file).unwrap_or(0))
+        judged(hook::FILE_PERMISSION, &hit, file_dentry(file).unwrap_or(0))
     } else {
         0
     }
