@@ -22,7 +22,7 @@ has() { grep -qxF "$1" "$unit" && echo "ok    $1" || fail "$unit lacks: $1"; }
 
 for line in Type=dbus BusName=io.github.stratosp.Phylax1 StateDirectory=phylax \
     "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_BPF CAP_PERFMON" PrivateNetwork=yes NoNewPrivileges=yes \
-    ProtectSystem=strict MemoryMax=64M; do
+    ProtectSystem=strict MemoryMax=64M Environment=MALLOC_MMAP_THRESHOLD_=131072; do
     has "$line"
 done
 

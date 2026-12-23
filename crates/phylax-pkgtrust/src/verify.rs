@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use flate2::read::MultiGzDecoder;
 use phylax_core::roots::Roots;
-use rustix::fs::{CWD, Mode, OFlags, openat};
+use rustix::fs::{Advice, CWD, Mode, OFlags, fadvise, openat};
 use sha2::{Digest, Sha256};
 
 use crate::index::{Error, PackageIndex, PackageRef};
@@ -236,6 +236,9 @@ fn hash(path: &Path, meta: &fs::Metadata, limit: u64) -> io::Result<Option<[u8; 
         total += n as u64;
         hasher.update(&buffer[..n]);
     }
+    // The daemon reads gigabytes this way at start-up, under a memory limit: do not leave
+    // them in the page cache charged to it. Best effort.
+    let _ = fadvise(reader.get_ref(), 0, None, Advice::DontNeed);
     Ok((total <= limit).then(|| hasher.finalize().into()))
 }
 

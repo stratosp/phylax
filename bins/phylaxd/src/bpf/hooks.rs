@@ -87,12 +87,15 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let offsets = resolve(&btf, FIELDS).map_err(LoadError::Offset)?;
     drop(btf);
 
+    // Parsed once and shared: the table is some 15 MiB of small allocations, and a second copy
+    // made the daemon keep about 20 MiB it no longer used (issue #68).
+    let kernel = AyaBtf::from_sys_fs().map_err(|e| aya_err(&e))?;
     let mut loader = EbpfLoader::new();
+    loader.btf(&kernel);
     for (global, offset) in &offsets {
         loader.override_global(global, offset, true);
     }
     let mut ebpf = loader.load_file(object).map_err(|e| aya_err(&e))?;
-    let kernel = AyaBtf::from_sys_fs().map_err(|e| aya_err(&e))?;
 
     let mut attached = Vec::new();
     let mut skipped = Vec::new();

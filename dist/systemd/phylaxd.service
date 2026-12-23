@@ -11,6 +11,9 @@ BusName=io.github.stratosp.Phylax1
 ExecStart=/usr/bin/phylaxd
 Restart=on-failure
 
+# Give large blocks back to the kernel when freed. Otherwise glibc raises this threshold by
+# itself and keeps some 14 MiB after loading the BPF programs.
+Environment=MALLOC_MMAP_THRESHOLD_=131072
 # Resource budget as a hard limit
 MemoryHigh=48M
 MemoryMax=64M
