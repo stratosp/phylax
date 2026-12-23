@@ -11,7 +11,11 @@ authors.workspace = true
 [dependencies]
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 phylax-core.workspace = true
+# openat flags (no symlink, no block on a FIFO) without unsafe; already used by phylax-sensors.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+# pacman records SHA-256 of each file; already used by phylax-posture.
+sha2 = "0.11"
 
 [lints]
 workspace = true

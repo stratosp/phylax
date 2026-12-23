@@ -650,7 +650,9 @@ version = "0.0.1"
 dependencies = [
  "flate2",
  "phylax-core",
+ "rustix",
  "ruzstd",
+ "sha2",
 ]
 
 [[package]]
