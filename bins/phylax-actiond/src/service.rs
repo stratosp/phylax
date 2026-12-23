@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use phylax_core::roots::Roots;
-use phylax_dbus::{ContractError, DaemonProxy, PROTECTION_OFF};
+use phylax_dbus::{
+    ContractError, DaemonProxy, PROTECTION_AUDIT, PROTECTION_FALLBACK, PROTECTION_OFF,
+};
 use phylax_store::{Event, Snapshots, Store, StoreError, Viewer};
 use zbus::message::Header;
 use zbus::{Connection, fdo, interface};
@@ -262,13 +264,18 @@ impl Service {
 /// How long the daemon gets to say what it is doing.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Succeeds only if nothing is being blocked. No version of Phylax loads the blocking
-/// programs yet, so there is nothing to detach; the loader (#68) has to do that here, and
-/// until it does this says so rather than claim blocking is off.
+/// The modes in which no write is refused. Anything else, including a mode this build does
+/// not know, counts as blocking.
+fn blocks_nothing(mode: &str) -> bool {
+    [PROTECTION_OFF, PROTECTION_FALLBACK, PROTECTION_AUDIT].contains(&mode)
+}
+
+/// Succeeds only if nothing is being blocked. No version of Phylax enforces yet, so there is
+/// nothing to detach; the part of #68 that does has to detach here.
 async fn nothing_is_blocking(connection: &Connection) -> Result<(), ContractError> {
     let call = async { DaemonProxy::new(connection).await?.get_status().await };
     match tokio::time::timeout(STATUS_TIMEOUT, call).await {
-        Ok(Ok(status)) if status.protection_mode == PROTECTION_OFF => Ok(()),
+        Ok(Ok(status)) if blocks_nothing(&status.protection_mode) => Ok(()),
         Ok(Ok(_)) => Err(failure(
             "this version cannot switch blocking off; run: sudo systemctl stop phylaxd",
         )),
@@ -290,6 +297,17 @@ mod tests {
     use zbus::object_server::Interface;
 
     use super::*;
+
+    #[test]
+    fn only_known_non_blocking_modes_count_as_unblocked() {
+        assert!(
+            ["off", "fallback", "audit"]
+                .iter()
+                .all(|m| blocks_nothing(m))
+        );
+        assert!(!blocks_nothing("blocking"));
+        assert!(!blocks_nothing("something-new"));
+    }
 
     #[test]
     fn the_interface_name_is_the_contract_constant() {

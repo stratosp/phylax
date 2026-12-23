@@ -4,6 +4,7 @@
 pub mod config;
 pub mod parse;
 pub mod paths;
+pub mod roles;
 pub mod roots;
 pub mod rules;
 pub mod users;

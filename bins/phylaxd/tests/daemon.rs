@@ -186,8 +186,8 @@ async fn serves_stays_small_and_shuts_down(client: &zbus::Connection) {
     let status = proxy.get_status().await.unwrap();
     assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(
-        status.protection_mode, "off",
-        "M0 has no persistence protection to report"
+        status.protection_mode, "fallback",
+        "the fixture has no BPF-LSM, so changes are only reported"
     );
     let modules: Vec<(&str, bool)> = status
         .modules

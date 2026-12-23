@@ -220,3 +220,22 @@ fn a_change_of_owner_is_modified() {
     t.package("tool", "%FILES%\nusr/bin/tool\n", Some(&mtree));
     assert_eq!(check(&t, "/usr/bin/tool"), Verdict::Modified);
 }
+
+#[test]
+fn trusted_programs_are_unmodified_executables_of_the_right_owner() {
+    let t = Tree::new();
+    t.tool();
+    let index = t.index();
+    let mut verifier = Verifier::new(&t.roots, &index);
+    let tool = index.packages()[0].clone();
+    verifier.trusted_uid = fs::metadata(&t.dir).unwrap().uid();
+    assert_eq!(
+        verifier.trusted_programs(&tool),
+        [PathBuf::from("/usr/bin/tool")]
+    );
+    verifier.trusted_uid += 1;
+    assert_eq!(verifier.trusted_programs(&tool), Vec::<PathBuf>::new());
+    verifier.trusted_uid -= 1;
+    t.file("usr/bin/tool", "PROGRAM", 0o755);
+    assert_eq!(verifier.trusted_programs(&tool), Vec::<PathBuf>::new());
+}

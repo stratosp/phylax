@@ -12,15 +12,15 @@ mod monitor;
 mod service;
 mod transaction;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
-use phylax_core::config::Config;
+use phylax_core::config::{Config, Watch};
 use phylax_core::roots::Roots;
-use phylax_dbus::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH};
+use phylax_dbus::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, PROTECTION_AUDIT, PROTECTION_FALLBACK};
 use phylax_sensors::watch::{Options, Watcher};
 use phylax_store::Store;
 use tokio::signal::unix::{SignalKind, signal};
@@ -30,6 +30,7 @@ use tracing::{error, info, warn};
 use zbus::connection;
 use zbus::object_server::SignalEmitter;
 
+use bpf::hooks::Hooks;
 use cli::Args;
 use engine::Engine;
 use events::Events;
@@ -114,6 +115,9 @@ fn run(args: Args) -> Result<(), String> {
         .as_ref()
         .map(|p| (p.monitor.clone(), notice_tx.clone(), timeout));
     let service_roots = roots.clone();
+    let protection = monitor
+        .is_some()
+        .then(|| (roots.clone(), config.watch.clone(), state_dir.clone()));
     let engine = Arc::new(Engine::new(roots, config, store));
     if engine.posture_enabled() {
         engine
@@ -126,6 +130,15 @@ fn run(args: Args) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
+    // With a monitor, changes are at least reported; the programs may improve on that.
+    let (protection_tx, protection_rx) = mpsc::channel(4);
+    if let Some((roots, watch, state_dir)) = protection {
+        engine.set_protection(PROTECTION_FALLBACK);
+        // Its own thread, not the runtime's: checking programs takes a while, and shutting
+        // down must not wait for it.
+        std::thread::spawn(move || load_programs(&roots, &watch, &state_dir, &protection_tx));
+    }
+
     runtime.block_on(serve(
         engine,
         Interface {
@@ -136,8 +149,43 @@ fn run(args: Args) -> Result<(), String> {
         args.session_bus,
         Duration::from_secs(args.interval_secs),
         monitor,
-        notices,
+        Incoming {
+            notices,
+            protection: protection_rx,
+        },
     ))
+}
+
+/// What the loader thread reports.
+enum Loaded {
+    /// The mode is now this, for this reason.
+    Mode(&'static str, String),
+    /// The attached programs. Holding them keeps them attached (T08).
+    Hooks(Box<Hooks>),
+}
+
+fn load_programs(roots: &Roots, watch: &Watch, state_dir: &Path, out: &mpsc::Sender<Loaded>) {
+    match bpf::start::attach(roots, watch) {
+        Ok(mut hooks) => {
+            let _ = out.blocking_send(Loaded::Mode(
+                PROTECTION_AUDIT,
+                "the kernel programs are recording; nothing is blocked".to_owned(),
+            ));
+            if let Err(e) = bpf::start::trust_programs(roots, state_dir, &mut hooks) {
+                warn!("cannot list the trusted programs: {e}");
+            }
+            let _ = out.blocking_send(Loaded::Hooks(Box::new(hooks)));
+        }
+        Err(reason) => {
+            let _ = out.blocking_send(Loaded::Mode(PROTECTION_FALLBACK, reason));
+        }
+    }
+}
+
+/// What reaches the serving loop from other threads.
+struct Incoming {
+    notices: mpsc::Receiver<Notice>,
+    protection: mpsc::Receiver<Loaded>,
 }
 
 /// What the D-Bus object is made from, besides the engine.
@@ -211,7 +259,7 @@ async fn serve(
     session_bus: bool,
     period: Duration,
     persistence: Option<Persistence>,
-    mut notices: mpsc::Receiver<Notice>,
+    mut incoming: Incoming,
 ) -> Result<(), String> {
     let mut term =
         signal(SignalKind::terminate()).map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
@@ -252,10 +300,19 @@ async fn serve(
     // A timer future, not a loop that wakes up: the process sleeps until the next tick.
     let mut timer = interval_at(Instant::now() + period, period);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut hooks = None;
     loop {
         tokio::select! {
             // A closed channel (monitor off) disables this branch.
-            Some(n) = notices.recv() => notify_event(&conn, &n).await,
+            Some(n) = incoming.notices.recv() => notify_event(&conn, &n).await,
+            Some(loaded) = incoming.protection.recv() => match loaded {
+                Loaded::Mode(mode, reason) => {
+                    info!("protection: {mode}: {reason}");
+                    engine.set_protection(mode);
+                    notify_protection(&conn, mode, &reason).await;
+                }
+                Loaded::Hooks(loaded) => hooks = Some(loaded),
+            },
             _ = timer.tick() => {
                 if let Some(p) = &persistence {
                     p.monitor.lock().unwrap_or_else(PoisonError::into_inner).prune(now());
@@ -275,6 +332,7 @@ async fn serve(
         }
     }
     info!("shutting down");
+    drop(hooks);
     drop(persistence);
     drop(conn);
     Ok(())
@@ -288,6 +346,17 @@ async fn notify_changed(conn: &zbus::Connection) {
     };
     if let Err(e) = result {
         warn!("cannot emit PostureChanged: {e}");
+    }
+}
+
+/// Emits `ProtectionChanged`; a failure is logged, not fatal.
+async fn notify_protection(conn: &zbus::Connection, mode: &str, reason: &str) {
+    let result = match SignalEmitter::new(conn, DAEMON_OBJECT_PATH) {
+        Ok(emitter) => Service::protection_changed(&emitter, mode, reason).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        warn!("cannot emit ProtectionChanged: {e}");
     }
 }
 

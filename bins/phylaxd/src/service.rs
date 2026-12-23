@@ -193,6 +193,14 @@ impl Service {
         severity: &str,
         summary: &str,
     ) -> zbus::Result<()>;
+
+    /// Emitted when the protection mode changes, with one plain line saying why.
+    #[zbus(signal)]
+    pub async fn protection_changed(
+        emitter: &SignalEmitter<'_>,
+        mode: &str,
+        reason: &str,
+    ) -> zbus::Result<()>;
 }
 
 #[cfg(test)]

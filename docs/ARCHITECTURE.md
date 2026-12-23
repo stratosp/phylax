@@ -322,7 +322,7 @@ cookie stores or `~/.ssh`.
     at most 500), `BeginTransaction` / `EndTransaction` (root only, the alpm-hook window),
     `Reload` (`phylax-actiond` only) (M1); `Scan(paths)`, `ListQuarantine` (M3).
   - Daemon signals: `PostureChanged` (M0); `EventRaised(id, severity, summary)` and
-    `ProtectionChanged(mode, reason)` with modes `blocking | fallback | off` (M1);
+    `ProtectionChanged(mode, reason)` with modes `blocking | audit | fallback | off` (M1);
     `ScanFinished` (M3). Signals carry no paths or file contents.
   - Helper methods (`/io/github/stratosp/Phylax1/Action`): `Allow(event_id, scope)` with
     scope `once | always`, `Revert(event_id)`, `KeepBlocked(event_id)`, `UnblockAll()`.

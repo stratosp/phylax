@@ -9,9 +9,10 @@
 //! Files are hashed in small pieces, and nothing here returns or logs their contents.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +72,8 @@ pub struct Verifier<'a> {
     index: &'a PackageIndex,
     /// Files larger than this are not hashed.
     pub max_file_bytes: u64,
+    /// The only owner a trusted program may have: root, except in tests.
+    pub trusted_uid: u32,
 }
 
 impl<'a> Verifier<'a> {
@@ -81,6 +84,7 @@ impl<'a> Verifier<'a> {
             roots,
             index,
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            trusted_uid: 0,
         }
     }
 
@@ -114,13 +118,10 @@ impl<'a> Verifier<'a> {
             }
         }
         for ((name, version), wanted) in by_package {
-            let dir = self
-                .roots
-                .var
-                .join("lib/pacman/local")
-                .join(format!("{name}-{version}"));
+            let dir = self.package_dir(&name, &version);
             let keys: HashSet<&[u8]> = wanted.iter().map(|(k, _)| k.as_slice()).collect();
-            let records = records(&dir.join("mtree"), &keys).unwrap_or_default();
+            let records =
+                records(&dir.join("mtree"), |key, _| keys.contains(key)).unwrap_or_default();
             let backups = backups(&dir.join("files"));
             for (key, i) in &wanted {
                 let found = self.check(key, records.get(key));
@@ -133,6 +134,36 @@ impl<'a> Verifier<'a> {
             }
         }
         Ok(verdicts)
+    }
+
+    /// The programs a package installed that may be trusted to run (ADR 0007 section 2):
+    /// executable regular files, owned by root, not writable by group or others, and still as
+    /// installed. As on [`Verifier::verify`], whatever cannot be checked is left out. Whether
+    /// the package comes from a repository is the caller's question.
+    #[must_use]
+    pub fn trusted_programs(&self, package: &PackageRef) -> Vec<PathBuf> {
+        let dir = self.package_dir(&package.name, &package.version);
+        let uid = self.trusted_uid;
+        let programs = records(&dir.join("mtree"), |_, r| {
+            r.kind.as_deref() == Some(b"file")
+                && r.uid == Some(uid)
+                && r.mode.is_some_and(|m| m & 0o111 != 0 && m & 0o022 == 0)
+        });
+        let mut found: Vec<PathBuf> = programs
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(key, record)| self.check(key, Some(record)) == Verdict::Match)
+            .map(|(key, _)| PathBuf::from(OsString::from_vec(key)))
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    fn package_dir(&self, name: &str, version: &str) -> PathBuf {
+        self.roots
+            .var
+            .join("lib/pacman/local")
+            .join(format!("{name}-{version}"))
     }
 
     fn check(&self, key: &[u8], record: Option<&Record>) -> Verdict {
@@ -208,9 +239,9 @@ fn hash(path: &Path, meta: &fs::Metadata, limit: u64) -> io::Result<Option<[u8; 
     Ok((total <= limit).then(|| hasher.finalize().into()))
 }
 
-/// The records of the `wanted` paths in a gzipped `mtree`. `None` if it cannot be read to
+/// The records `keep` chooses from a gzipped `mtree`. `None` if it cannot be read to
 /// its end: half a list is not evidence.
-fn records(path: &Path, wanted: &HashSet<&[u8]>) -> Option<HashMap<Vec<u8>, Record>> {
+fn records(path: &Path, keep: impl Fn(&[u8], &Record) -> bool) -> Option<HashMap<Vec<u8>, Record>> {
     let file = fs::File::open(path).ok()?;
     let mut reader = BufReader::new(MultiGzDecoder::new(file).take(MAX_MTREE));
     let mut defaults = Record::default();
@@ -244,9 +275,9 @@ fn records(path: &Path, wanted: &HashSet<&[u8]>) -> Option<HashMap<Vec<u8>, Reco
             else {
                 continue;
             };
-            if wanted.contains(key.as_slice()) {
-                let mut record = defaults.clone();
-                words.for_each(|w| apply(&mut record, w));
+            let mut record = defaults.clone();
+            words.for_each(|w| apply(&mut record, w));
+            if keep(&key, &record) {
                 found.insert(key, record);
             }
         }
