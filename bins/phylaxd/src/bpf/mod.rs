@@ -11,3 +11,4 @@ pub mod devs;
 pub mod hooks;
 pub mod offsets;
 pub mod seed;
+pub mod watchmap;
