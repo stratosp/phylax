@@ -4,7 +4,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use phylax_core::config::Config;
-use phylax_dbus::{DaemonProxy, PostureItem, StatusInfo};
+use phylax_dbus::{
+    ActionProxy, DaemonProxy, EventInfo, MAX_LIST_LIMIT, PostureItem, SCOPE_ALWAYS, SCOPE_ONCE,
+    StatusInfo,
+};
 use phylax_posture::{CheckResult, Context};
 use zbus::fdo;
 
@@ -178,6 +181,72 @@ pub fn daemon_transaction(bus: Bus, begin: bool) -> Result<(), DaemonError> {
             proxy.end_transaction().await
         };
         done.map_err(|e| classify_call(&e))
+    })
+}
+
+/// How long listing events may take.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long an action may take: the person may be typing a password.
+const ACTION_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// The newest events the caller may see, as many as the daemon gives at once.
+pub fn daemon_events(bus: Bus) -> Result<Vec<EventInfo>, DaemonError> {
+    block_on_for(LIST_TIMEOUT, async {
+        let conn = connect(bus).await?;
+        let proxy = DaemonProxy::new(&conn)
+            .await
+            .map_err(|e| classify_call(&e))?;
+        proxy
+            .list_events(0, MAX_LIST_LIMIT)
+            .await
+            .map_err(|e| classify_call(&e))
+    })
+}
+
+/// Something to ask of the privileged helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Let the change or write behind an event through.
+    Allow {
+        /// The event.
+        id: u64,
+        /// From now on, not just this time.
+        always: bool,
+    },
+    /// Put back what was there.
+    Revert(u64),
+    /// Leave a refused write refused.
+    Keep(u64),
+    /// Switch blocking off.
+    UnblockAll,
+}
+
+/// The helper's own words for a refusal, without the D-Bus error name.
+fn refusal(e: &zbus::Error) -> DaemonError {
+    match (classify_call(e), e) {
+        (DaemonError::Failed(_), zbus::Error::MethodError(_, Some(why), _)) => {
+            DaemonError::Failed(why.clone())
+        }
+        (other, _) => other,
+    }
+}
+
+/// Asks the helper to do `action`.
+pub fn action(bus: Bus, action: Action) -> Result<(), DaemonError> {
+    block_on_for(ACTION_TIMEOUT, async {
+        let conn = connect(bus).await?;
+        let proxy = ActionProxy::new(&conn).await.map_err(|e| refusal(&e))?;
+        let done = match action {
+            Action::Allow { id, always } => {
+                let scope = if always { SCOPE_ALWAYS } else { SCOPE_ONCE };
+                proxy.allow(id, scope).await
+            }
+            Action::Revert(id) => proxy.revert(id).await,
+            Action::Keep(id) => proxy.keep_blocked(id).await,
+            Action::UnblockAll => proxy.unblock_all().await,
+        };
+        done.map_err(|e| refusal(&e))
     })
 }
 

@@ -94,13 +94,23 @@ async fn it_checks_the_request_then_exits_when_idle() {
     assert_eq!(Failure::from_zbus(&e), Some(Failure::InvalidArgument));
     for result in [
         proxy.allow(id, "always").await,
-        proxy.unblock_all().await,
         // Not a blocked write, and nothing recorded about what was there before.
         proxy.keep_blocked(id).await,
         proxy.revert(id).await,
     ] {
         // Whoever runs the test is root or not; either way nothing is done.
         result.unwrap_err();
+    }
+    // Nothing is blocking (no daemon here), so for root there is nothing to do. Anyone else
+    // in this made-up system is not an administrator.
+    let unblocked = proxy.unblock_all().await;
+    if std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/self").unwrap()) == 0 {
+        unblocked.unwrap();
+    } else {
+        assert_eq!(
+            Failure::from_zbus(&unblocked.unwrap_err()),
+            Some(Failure::NotAuthorized)
+        );
     }
     // The event is untouched.
     let event = store

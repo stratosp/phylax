@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use phylax_core::roots::Roots;
-use phylax_dbus::ContractError;
+use phylax_dbus::{ContractError, DaemonProxy, PROTECTION_OFF};
 use phylax_store::{Event, Snapshots, Store, StoreError, Viewer};
 use zbus::message::Header;
 use zbus::{Connection, fdo, interface};
@@ -174,12 +174,6 @@ fn failure(message: &str) -> ContractError {
     ContractError::ZBus(zbus::Error::Failure(message.to_owned()))
 }
 
-fn not_implemented() -> ContractError {
-    ContractError::ZBus(zbus::Error::FDO(Box::new(fdo::Error::NotSupported(
-        "not implemented yet".into(),
-    ))))
-}
-
 // The interface name must equal `phylax_dbus::ACTION_INTERFACE` (the macro needs a literal);
 // a test below keeps them in step.
 #[interface(name = "io.github.stratosp.Phylax1.Action")]
@@ -234,7 +228,7 @@ impl Service {
             .await
     }
 
-    /// Drops every allow rule. `wheel` only (#75).
+    /// Switches blocking off until the daemon restarts (T07). `wheel` only.
     async fn unblock_all(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -247,12 +241,47 @@ impl Service {
                 "only an administrator may do this".into(),
             ));
         }
+        let sender = header
+            .sender()
+            .map_or_else(String::new, ToString::to_string);
         let decision = decide(caller, Operation::UnblockAll, None);
-        tracing::info!(
-            "UnblockAll by uid {}: {decision:?}; not implemented",
-            caller.uid
-        );
-        Err(not_implemented())
+        let result = if authorized(&Polkit(connection.clone()), &sender, decision).await {
+            nothing_is_blocking(connection).await
+        } else {
+            Err(ContractError::NotAuthorized("not authorized".into()))
+        };
+        let answer = match &result {
+            Ok(()) => "nothing is being blocked".to_owned(),
+            Err(e) => format!("refused: {e}"),
+        };
+        tracing::info!("unblock-all by uid {}: {answer}", caller.uid);
+        result
+    }
+}
+
+/// How long the daemon gets to say what it is doing.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Succeeds only if nothing is being blocked. No version of Phylax loads the blocking
+/// programs yet, so there is nothing to detach; the loader (#68) has to do that here, and
+/// until it does this says so rather than claim blocking is off.
+async fn nothing_is_blocking(connection: &Connection) -> Result<(), ContractError> {
+    let call = async { DaemonProxy::new(connection).await?.get_status().await };
+    match tokio::time::timeout(STATUS_TIMEOUT, call).await {
+        Ok(Ok(status)) if status.protection_mode == PROTECTION_OFF => Ok(()),
+        Ok(Ok(_)) => Err(failure(
+            "this version cannot switch blocking off; run: sudo systemctl stop phylaxd",
+        )),
+        // No daemon, so nothing it loaded is attached.
+        Ok(Err(e))
+            if e.to_string()
+                .contains("org.freedesktop.DBus.Error.ServiceUnknown") =>
+        {
+            Ok(())
+        }
+        Ok(Err(_)) | Err(_) => Err(failure(
+            "cannot tell whether anything is blocked; run: sudo systemctl stop phylaxd",
+        )),
     }
 }
 

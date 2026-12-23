@@ -1,8 +1,8 @@
 //! Privileged action helper, D-Bus activated: the only Phylax process that may change the
 //! system, and it asks polkit first (threats T12, T13, T14). Exits after 60 seconds idle.
 //!
-//! Milestone: M1. Revert and Keep blocked (#72) and Allow (#75) work; Unblock all answers
-//! "not implemented".
+//! Milestone: M1. Revert and Keep blocked (#72), Allow (#75) and Unblock all (#79) work;
+//! nothing is blocked yet, so Unblock all has nothing to detach until the loader (#68).
 
 mod allow;
 mod authz;

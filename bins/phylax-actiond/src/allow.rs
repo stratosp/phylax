@@ -19,10 +19,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use phylax_core::roots::Roots;
 use phylax_dbus::{ContractError, DaemonProxy, SCOPE_ALWAYS, SCOPE_ONCE};
 use phylax_store::{AllowKey, Event, NewAllowRule, Scope, Store, Viewer};
-use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
+use rustix::fs::{FileType, OFlags, fstat};
 use serde_json::Value;
 
 use crate::authz::{Caller, Operation, decide};
+use crate::fsops;
 use crate::polkit::{Authority, authorized};
 use crate::revert;
 
@@ -144,14 +145,8 @@ fn possible(event: &Event, scope: Scope) -> Result<(), ContractError> {
 fn hash_program(roots: &Roots, path: &str) -> Result<String, String> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let root = File::open(&roots.root).map_err(|e| e.to_string())?;
-    let fd = openat2(
-        &root,
-        path.trim_start_matches('/'),
-        flags,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map_err(|e| std::io::Error::from(e).to_string())?;
+    let fd = fsops::open_beneath(root.into(), Path::new(path.trim_start_matches('/')), flags)
+        .map_err(|e| std::io::Error::from(e).to_string())?;
     let regular =
         fstat(&fd).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile);
     if !regular {

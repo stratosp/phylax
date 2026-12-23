@@ -1,13 +1,17 @@
 //! `phylax` command-line interface.
 //!
-//! Implemented so far: `status`, `posture` and `txn` (for the alpm hooks). The first two ask the daemon first (system bus, or the
+//! Implemented so far: `status`, `posture`, `events`, `allow`, `revert`, `keep`, `unblock-all`
+//! and `txn` (for the alpm hooks). `status` and `posture` ask the daemon first (system bus, or the
 //! session bus with `--session-bus`) and run in this process with `--local` or when no
 //! daemon answers. Every other subcommand arrives with its milestone (see
 //! `docs/ARCHITECTURE.md`).
 //!
-//! Exit codes: 0 fine, 1 any red check, 2 usage error, 3 cannot determine.
+//! The event and action commands need the daemon or the helper; there is no local fallback.
+//!
+//! Exit codes: 0 fine, 1 any red check, 2 usage error, 3 cannot determine or not done.
 
 mod cli;
+mod events;
 mod render;
 mod source;
 
@@ -23,7 +27,7 @@ use phylax_posture::{Context, asd};
 
 use cli::{Cli, Command, Step};
 use render::{EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE};
-use source::Bus;
+use source::{Action, Bus};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -43,6 +47,13 @@ fn main() -> ExitCode {
         Some(Command::Status) => status(&cli),
         Some(Command::Posture { asd }) => posture(&cli, asd),
         Some(Command::Txn { step }) => txn(&cli, step),
+        Some(Command::Events { id, all }) => {
+            done(needs_bus(&cli).and_then(|bus| events::events(bus, id, all, cli.json, now())))
+        }
+        Some(Command::Allow { id, always, .. }) => act(&cli, Action::Allow { id, always }),
+        Some(Command::Revert { id }) => act(&cli, Action::Revert(id)),
+        Some(Command::Keep { id }) => act(&cli, Action::Keep(id)),
+        Some(Command::UnblockAll) => act(&cli, Action::UnblockAll),
     }
 }
 
@@ -125,6 +136,21 @@ fn txn(cli: &Cli, step: Step) -> ExitCode {
         );
     }
     ExitCode::from(EXIT_OK)
+}
+
+fn needs_bus(cli: &Cli) -> Result<Bus, String> {
+    bus(cli).ok_or_else(|| "this command cannot be used with --local".to_owned())
+}
+
+fn act(cli: &Cli, action: Action) -> ExitCode {
+    done(needs_bus(cli).and_then(|bus| events::act(bus, action, cli.json)))
+}
+
+fn done(result: Result<u8, String>) -> ExitCode {
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => fail(&e.replace('\n', " ")),
+    }
 }
 
 /// Reports an error that stops the command and exits 3.

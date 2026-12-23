@@ -85,7 +85,7 @@ fi
 unit=$action_unit
 for line in Type=dbus BusName=io.github.stratosp.Phylax1.Action \
     "CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_READ_SEARCH" \
-    PrivateNetwork=yes NoNewPrivileges=yes ProtectSystem=strict; do
+    PrivateNetwork=yes NoNewPrivileges=yes ProtectSystem=strict RestrictSUIDSGID=yes; do
     has "$line"
 done
 sed "s|^ExecStart=.*|ExecStart=$actiond|" "$unit" >"$work/phylax-actiond.service"
@@ -116,7 +116,9 @@ db.execute(
     "'{\"existed\":false}', 'new', ?)", (int(sys.argv[2]),))
 db.commit()
 PY
-timeout 30 strace -f -qq -o "$work/trace-action" "$actiond" --session-bus \
+# RestrictSUIDSGID=yes, which the unit sets, makes openat2 fail with ENOSYS. Nothing here
+# applies the unit, so strace does the same to the helper and the child it starts.
+timeout 30 strace -f -qq -e inject=openat2:error=ENOSYS -o "$work/trace-action" "$actiond" --session-bus \
     --roots "$work/root" --state-dir "$work/state" --idle-secs 3 >/dev/null 2>&1 &
 tracer=$!
 for _ in $(seq 100); do

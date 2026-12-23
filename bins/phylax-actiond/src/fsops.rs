@@ -1,7 +1,7 @@
 //! The filesystem work of Revert, done on a held directory so that no swapped symlink can
 //! send it elsewhere (threat T14).
 //!
-//! [`Target::open`] resolves the parent directory with `openat2`, refusing symlinks and
+//! [`Target::open`] resolves the parent directory one name at a time, refusing symlinks and
 //! anything outside the base. Every later step is relative to that handle, and
 //! [`Target::apply`] resolves the path again first: if it no longer leads to the same
 //! directory, or the file is no longer what was looked at, nothing is done.
@@ -14,8 +14,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, CWD, FileType, Gid, Mode, OFlags, ResolveFlags, Uid};
-use rustix::fs::{fchmod, fchown, fstat, openat, openat2, readlinkat, renameat, statat, unlinkat};
+use rustix::fs::{AtFlags, CWD, FileType, Gid, Mode, OFlags, Uid};
+use rustix::fs::{fchmod, fchown, fstat, openat, readlinkat, renameat, statat, unlinkat};
 use rustix::io::Errno;
 
 /// The largest file replaced or removed: a copy is kept first.
@@ -73,19 +73,31 @@ fn open_parent(base: &Path, below: &Path) -> io::Result<OwnedFd> {
     let dir = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     // The base itself is a home folder or `/`: only root can swap it.
     let base = openat(CWD, base, dir, Mode::empty()).map_err(|e| failed("cannot open", e))?;
-    let below = if below.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        below
-    };
-    openat2(
-        &base,
-        below,
-        dir,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map_err(|e| failed("the folder cannot be opened without following a link", e))
+    open_beneath(base, below, dir)
+        .map_err(|e| failed("the folder cannot be opened without following a link", e))
+}
+
+/// Opens `below` under the directory `base`, following no symlink on the way or at the end
+/// and accepting only plain names, so that nothing leads out of `base`.
+///
+/// This walks one name at a time rather than calling `openat2`: the unit's
+/// `RestrictSUIDSGID=yes` makes that call fail with `ENOSYS`.
+pub fn open_beneath(base: OwnedFd, below: &Path, flags: OFlags) -> Result<OwnedFd, Errno> {
+    let step = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut names = below.components().peekable();
+    let mut fd = base;
+    while let Some(name) = names.next() {
+        let Component::Normal(name) = name else {
+            return Err(Errno::INVAL);
+        };
+        let how = if names.peek().is_some() {
+            step
+        } else {
+            flags | OFlags::NOFOLLOW
+        };
+        fd = openat(&fd, name, how, Mode::empty())?;
+    }
+    Ok(fd)
 }
 
 impl Target {

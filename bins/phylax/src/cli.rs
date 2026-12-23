@@ -42,6 +42,48 @@ pub enum Command {
         #[arg(long)]
         asd: bool,
     },
+    /// List what Phylax has seen change in startup locations, or show one event.
+    Events {
+        /// The event to show in full.
+        id: Option<u64>,
+        /// Include system events (administrators).
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+    },
+    /// Accept the change or write behind an event. Asks for a password.
+    Allow {
+        /// The event.
+        id: u64,
+        /// Just this time (the default).
+        #[arg(long)]
+        once: bool,
+        /// Also from now on, for the same program.
+        #[arg(long, conflicts_with = "once")]
+        always: bool,
+    },
+    /// Put back what was there before an event's change.
+    Revert {
+        /// The event.
+        id: u64,
+    },
+    /// Leave a refused write refused, and stop asking about it.
+    Keep {
+        /// The event.
+        id: u64,
+    },
+    /// Emergency: switch blocking off until the daemon restarts (administrators).
+    #[command(
+        long_about = "Emergency: switch blocking off until the daemon restarts, for \
+        when a block stops updates or login. Administrators only.\n\n\
+        If there is no desktop to ask for a password, use a text console \
+        (Ctrl+Alt+F3), log in and run:\n\n  sudo phylax unblock-all\n\n\
+        If that does not work, stop the daemon, which drops all blocking:\n\n  \
+        sudo systemctl stop phylaxd\n\n\
+        If you cannot log in at all, add systemd.mask=phylaxd.service to the kernel \
+        command line in the boot menu, or from a rescue system run:\n\n  \
+        systemctl --root=/mnt disable phylaxd.service"
+    )]
+    UnblockAll,
     /// Tell the daemon that pacman is starting or has finished a transaction.
     #[command(
         hide = true,

@@ -45,7 +45,11 @@ build() {
     fi
     # --btf: the maps are described in BTF, so the object needs it. -D warnings: the object
     # must build without warnings in CI.
-    RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=--btf -D warnings" \
+    # The caller's compiler flags are for the machine building, not for the kernel's BPF
+    # machine: a `-C target-cpu=native` (common in makepkg.conf) would reach bpf-linker as
+    # an unknown CPU. So they are replaced, not added to.
+    unset CARGO_ENCODED_RUSTFLAGS
+    RUSTFLAGS="-C link-arg=--btf -D warnings" \
         cargo build --release --frozen --offline "${source_flags[@]}" \
         --target "$target" -Z build-std=core
     ls -l "target/$target/release/phylax-bpf"
