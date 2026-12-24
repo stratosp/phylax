@@ -67,6 +67,14 @@ rejects. The walk keeps its running results in map memory (on the stack its stat
 verifier's million-instruction limit), and hooks create a missing record before calling
 `judge::decide`, not inside it (together they pass the stack limit).
 
+## What is reported
+
+Each refusal (or, in audit mode, each would-be refusal) goes into the `EVENTS` ring buffer, at
+most once a second for one program, location and hook. `RECENT` counts every attempt, sent or
+not, and `EXEC_NAMES` keeps the path each program that may be blamed was started by, so it can
+be named after it has exited. `phylaxd` (`bins/phylaxd/src/refusals.rs`) turns these into
+events; see them with `phylax events --all`.
+
 ## Hook arguments
 
 A program reads its hook's arguments by position, and the kernel does not check that. Linux 7.4
