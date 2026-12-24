@@ -5,8 +5,7 @@
 //! disk. The programs detach when the returned [`Hooks`] are dropped or the process exits
 //! (T08): nothing is pinned.
 //!
-//! Not yet: processes that already run are not seeded, so what they would be refused is not
-//! yet meaningful, and the trusted set is not updated after a package transaction.
+//! Not yet: the trusted set is not updated after a package transaction.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -42,18 +41,16 @@ fn check(roots: &Roots) -> Result<PathBuf, String> {
     Ok(object)
 }
 
-/// Loads and attaches the programs, fills the watch maps and switches to audit mode. The
-/// trusted set is empty until [`trust_programs`].
+/// Loads the programs, fills the watch maps and the trusted set, and only then attaches in
+/// audit mode. Processes already running get their trust from the kernel programs, by their
+/// parents, the first time it matters. The package index cache goes in `state_dir`.
 ///
 /// # Errors
 /// One plain line saying why blocking cannot work here. Nothing stays attached.
-pub fn attach(roots: &Roots, watch: &Watch) -> Result<Hooks, String> {
+pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Hooks, String> {
     let object = check(roots)?;
     let mut hooks = load(&object, &roots.sys.join("kernel/btf/vmlinux"))
         .map_err(|e| format!("the kernel programs did not load: {e}"))?;
-    for (hook, why) in &hooks.skipped {
-        info!("optional hook {hook} is not available: {why}");
-    }
     let watched = WatchedPaths::resolve(roots, watch)
         .map_err(|e| format!("cannot read the list of users: {e}"))?;
     let mounts =
@@ -72,9 +69,19 @@ pub fn attach(roots: &Roots, watch: &Watch) -> Result<Hooks, String> {
     for (path, why) in &plan.uncovered {
         info!("{path}: {why}");
     }
+    // Without a trusted set every program counts as untrusted; audit mode refuses nothing.
+    if let Err(e) = trust_programs(roots, state_dir, &mut hooks) {
+        warn!("cannot list the trusted programs: {e}");
+    }
     hooks
         .set_mode(mode::AUDIT)
         .map_err(|e| format!("cannot switch to audit mode: {e}"))?;
+    hooks
+        .attach()
+        .map_err(|e| format!("the kernel programs did not attach: {e}"))?;
+    for (hook, why) in &hooks.skipped {
+        info!("optional hook {hook} is not available: {why}");
+    }
     info!(
         "audit mode: watching {} files and folders and {} names not yet created",
         plan.watch.len(),
@@ -101,7 +108,7 @@ fn flags_of(program: &Path) -> u32 {
 ///
 /// # Errors
 /// One line saying what could not be read or written. The programs already listed stay.
-pub fn trust_programs(roots: &Roots, state_dir: &Path, hooks: &mut Hooks) -> Result<(), String> {
+fn trust_programs(roots: &Roots, state_dir: &Path, hooks: &mut Hooks) -> Result<(), String> {
     let options = Options {
         cache: Some(state_dir.join("trustindex.bin")),
         ..Options::default()

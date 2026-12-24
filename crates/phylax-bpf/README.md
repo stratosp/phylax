@@ -53,15 +53,19 @@ entry to the `globals!` list in `src/offsets.rs` and a row in `FIELDS`, nothing 
 `src/trust.rs` keeps one record per task in the `TASKS` map: `task_alloc` copies the parent's,
 `bprm_check_security` and `bprm_committed_creds` update it at exec, `task_free` deletes it,
 and `ptrace_access_check` taints a process an untrusted task reaches into. The write hooks read
-that record in `judge::decide`; nothing walks parents or reads `/proc`. `phylaxd` fills
-`TRUSTED_EXEC` (package executables) and `SEED` (processes that already existed). The rules are
-ADR 0007 sections 1 to 4 and its #67 addendum.
+that record in `judge::decide`. A process that already existed when the programs attached has
+none, so the first time one is needed `derive` walks its `real_parent` chain (at most 16
+levels) and applies the same rule to each program. `phylaxd` fills `TRUSTED_EXEC` (package
+executables) before attaching; `SEED`, which overrides the walk, is used only by the tests.
+The rules are ADR 0007 sections 1 to 4 and its #67 and #68 addenda.
 
 Two things to know when changing it: records are edited in place through raw pointers (a
 copy of a record does not fit the 512-byte stack), and functions return a null pointer or a
 plain value rather than an `Option` of a struct, because the compiler leaves the payload of a
 `None` undefined and may store it from a register a call has clobbered, which the verifier
-rejects.
+rejects. The walk keeps its running results in map memory (on the stack its states pass the
+verifier's million-instruction limit), and hooks create a missing record before calling
+`judge::decide`, not inside it (together they pass the stack limit).
 
 ## Privileged tests
 

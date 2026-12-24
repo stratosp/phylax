@@ -361,3 +361,24 @@ from the text above:
    `/proc/self/mountinfo` (`bpf::devs::Mounts`); found by the privileged tests on the owner's
    machine.
 
+## Addendum (23 December 2026): processes already running are judged in the kernel (#68)
+
+Section 7 has `phylaxd` compute trust for existing processes from `/proc/<pid>/exe` and write it
+into the kernel. It cannot: with the capabilities the daemon has, the kernel refuses
+`/proc/<pid>/exe` for root's and other users' processes, and the capability that would allow it
+(`CAP_SYS_PTRACE`) was rejected by the owner. So the kernel programs do it instead:
+
+1. When a task with no record first needs one, the program walks `real_parent` from it towards
+   the first process, at most 16 levels, and requires each program to be in `trusted_exec` with
+   the usual owner, mode and link checks. A parent that already has a record stands for all
+   above it. A chain that does not end within the limit, or cannot be read, is unknown.
+2. What a running interpreter is executing cannot be told. It counts as trusted only with a
+   terminal on standard input **and** a terminal program above it. This is stricter than the
+   exec rule, which also accepts a trusted script.
+3. A parent that exited before the walk is not seen, because its children were handed to
+   another process. The `/proc` design had the same gap.
+4. `trusted_exec` is filled **before** the programs attach, since a record is never computed
+   twice.
+5. There is no rescan and no second implementation of the rule in user space. `SEED` still
+   overrides the walk and only the privileged tests use it.
+

@@ -142,6 +142,11 @@ pub const FIELDS: &[KernelField] = &[
         member: "files",
     },
     KernelField {
+        global: "OFF_TASK_STRUCT_REAL_PARENT",
+        strukt: "task_struct",
+        member: "real_parent",
+    },
+    KernelField {
         global: "OFF_TASK_STRUCT_START_BOOTTIME",
         strukt: "task_struct",
         member: "start_boottime",
