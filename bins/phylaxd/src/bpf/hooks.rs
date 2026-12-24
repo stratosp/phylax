@@ -10,6 +10,7 @@
 //! That is deliberate (fail open). The mode starts at `OFF`, so a freshly loaded object allows
 //! everything until the owner of the value calls [`Hooks::set_mode`].
 
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -24,6 +25,7 @@ use phylax_bpf_abi::{
 use super::args;
 use super::btf::{Btf, BtfError};
 use super::offsets::{FIELDS, ResolveError, resolve};
+use super::refresh::{Identity, judge_again};
 
 /// Why the programs could not be loaded or attached. Messages name paths, fields and kernel
 /// error codes only, never file contents.
@@ -345,6 +347,36 @@ impl Hooks {
             .collect()
     }
 
+    /// Forgets the trust record of every process that [`judge_again`] picks, so the kernel
+    /// works it out afresh, from the programs it and its parents run now, the next time it
+    /// matters. Call after adding `verified` to the trusted set. Returns how many records
+    /// were dropped.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the records cannot be read.
+    pub fn rejudge(&mut self, verified: &HashSet<Identity>) -> Result<usize, LoadError> {
+        let mut dropped = BTreeSet::new();
+        // A child copied from its parent's record while we work is caught by the next pass.
+        for _ in 0..3 {
+            let picked: Vec<u64> = self
+                .task_records()?
+                .into_iter()
+                .filter(|(_, record)| judge_again(&record.cur, verified))
+                .map(|(task, _)| task)
+                .collect();
+            if picked.is_empty() {
+                break;
+            }
+            for task in picked {
+                // An error means the task has exited, and its record with it.
+                if self.tasks.remove(&task).is_ok() {
+                    dropped.insert(task);
+                }
+            }
+        }
+        Ok(dropped.len())
+    }
+
     /// Every event waiting in the ring buffer, oldest first.
     pub fn drain_events(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
@@ -386,7 +418,7 @@ mod tests {
         trust, verdict,
     };
     use std::fs;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::PathBuf;
@@ -834,6 +866,19 @@ mod tests {
                 .expect("a refusal in the ring buffer")
         }
 
+        /// Lists the program of this process and of every parent of it, without flags, so a
+        /// shell among them needs no terminal.
+        fn trust_ancestors(&mut self) {
+            let mut pid = std::process::id();
+            while pid > 0 {
+                let exe = fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+                self.trust(&exe, 0);
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+                let after_name = &stat[stat.rfind(')').unwrap() + 2..];
+                pid = after_name.split(' ').nth(1).unwrap().parse().unwrap();
+            }
+        }
+
         fn id_of(path: &Path) -> (u32, u64) {
             ident(path)
         }
@@ -905,19 +950,60 @@ mod tests {
         with_fixture(|f| {
             let Some(cp) = bin("cp") else { return };
             f.trust(&cp, 0);
-            let mut pid = std::process::id();
-            while pid > 0 {
-                let exe = fs::read_link(format!("/proc/{pid}/exe")).unwrap();
-                // Listed without flags, so a shell among them needs no terminal here.
-                f.trust(&exe, 0);
-                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-                let after_name = &stat[stat.rfind(')').unwrap() + 2..];
-                pid = after_name.split(' ').nth(1).unwrap().parse().unwrap();
-            }
+            f.trust_ancestors();
             assert!(succeeded(
                 Command::new(&cp).arg(f.p("u/free")).arg(f.p("w/copied"))
             ));
             assert!(f.p("w/copied").exists());
+        });
+    }
+
+    #[test]
+    fn a_process_that_ran_before_its_program_was_listed_is_judged_again() {
+        // T02: after an upgrade the new program can run before it is listed.
+        with_fixture(|f| {
+            let Some(sh) = bin("sh") else { return };
+            f.trust_self();
+            // What the walk finds above the program once its record is dropped.
+            f.trust_ancestors();
+            let early = f.p("u/early");
+            fs::copy(&sh, &early).unwrap();
+            let mut child = Command::new(&early)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut orders = child.stdin.take().unwrap();
+            let mut answers = BufReader::new(child.stdout.take().unwrap()).lines();
+            // Paths are made first, so the closure does not hold the fixture.
+            let [before, listed_only, after] = ["w/before", "w/listed", "w/after"].map(|n| f.p(n));
+            let mut tries = |path: &Path| {
+                writeln!(orders, "echo > {}; echo done", path.display()).unwrap();
+                answers.next().unwrap().unwrap();
+            };
+            tries(&before);
+            assert!(!before.exists());
+
+            f.trust(&early, 0);
+            let (dev, ino) = ident(&early);
+            let meta = fs::metadata(&early).unwrap();
+            let listed = (
+                dev,
+                ino,
+                meta.ctime(),
+                u32::try_from(meta.ctime_nsec()).unwrap(),
+                meta.len(),
+            );
+            // Listing it alone changes nothing: a record is kept until it is dropped.
+            tries(&listed_only);
+            assert!(!listed_only.exists());
+            assert_eq!(f.hooks.rejudge(&HashSet::new()).unwrap(), 0);
+            assert!(f.hooks.rejudge(&HashSet::from([listed])).unwrap() >= 1);
+            tries(&after);
+            assert!(after.exists());
+            drop(orders);
+            child.wait().unwrap();
         });
     }
 
