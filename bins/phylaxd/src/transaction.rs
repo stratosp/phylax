@@ -16,6 +16,7 @@ use phylax_pkgtrust::{PackageRef, SyncDatabases};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+use crate::bpf::refresh::Refresh;
 use crate::monitor::{Monitor, Notice};
 
 /// Where what was installed at the start is kept, so that a restart can finish the job.
@@ -166,6 +167,7 @@ pub fn from_pacman_hook(roots: &Roots, pid: u32, uid: u32) -> bool {
 pub struct Window {
     monitor: Arc<Mutex<Monitor>>,
     notices: mpsc::Sender<Notice>,
+    refresh: std::sync::mpsc::Sender<Refresh>,
     timeout: Duration,
 }
 
@@ -173,11 +175,13 @@ impl Window {
     pub fn new(
         monitor: Arc<Mutex<Monitor>>,
         notices: mpsc::Sender<Notice>,
+        refresh: std::sync::mpsc::Sender<Refresh>,
         timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
             monitor,
             notices,
+            refresh,
             timeout,
         })
     }
@@ -191,6 +195,11 @@ impl Window {
             // A full channel only loses the announcement; the event is stored.
             let _ = self.notices.try_send(n);
         }
+    }
+
+    /// Asks for the kernel maps to be brought up to date, if the programs are loaded.
+    pub fn refresh(&self, what: Refresh) {
+        let _ = self.refresh.send(what);
     }
 
     /// Opens a window. Must be called inside the runtime.
@@ -208,6 +217,7 @@ impl Window {
             Some(found) => {
                 self.announce(found);
                 info!("pacman transaction window closed");
+                self.refresh(Refresh::All);
                 true
             }
             None => false,
@@ -223,6 +233,7 @@ impl Window {
             if let Some(found) = window.with(|m| m.expire(id, now)) {
                 warn!("pacman transaction window timed out; judging what changed as usual");
                 window.announce(found);
+                window.refresh(Refresh::All);
             }
         });
     }

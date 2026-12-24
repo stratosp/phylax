@@ -231,6 +231,28 @@ impl Hooks {
             .map_err(|e| aya_err(&e))
     }
 
+    /// Stops watching an identity that is no longer there. The device stays in the quick
+    /// filter, which only costs a lookup.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if it was not watched.
+    pub fn unwatch(&mut self, dev: u32, ino: u64) -> Result<(), LoadError> {
+        self.watch
+            .remove(&WatchKey::new(dev, ino).to_bytes())
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Stops watching a name that did not exist.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if it was not watched.
+    pub fn unwatch_missing(&mut self, dev: u32, ino: u64, name: &[u8]) -> Result<(), LoadError> {
+        let key = MissingKey::new(dev, ino, name_hash(name));
+        self.missing
+            .remove(&key.to_bytes())
+            .map_err(|e| aya_err(&e))
+    }
+
     /// Adds an approval.
     ///
     /// # Errors
@@ -589,6 +611,15 @@ mod tests {
             Fixture::next_window();
             let r = fs::rename(f.p("a"), f.p("u/a"));
             f.refused(r, hook::INODE_RENAME);
+        });
+    }
+
+    #[test]
+    fn what_is_no_longer_watched_can_be_written() {
+        with_fixture(|f| {
+            let (dev, ino) = ident(&f.p("w"));
+            f.hooks.unwatch(dev, ino).unwrap();
+            fs::write(f.p("w/after"), b"x").unwrap();
         });
     }
 

@@ -14,6 +14,7 @@ mod transaction;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver as RefreshReceiver, Sender as RefreshSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,7 +31,7 @@ use tracing::{error, info, warn};
 use zbus::connection;
 use zbus::object_server::SignalEmitter;
 
-use bpf::hooks::Hooks;
+use bpf::refresh::Refresh;
 use cli::Args;
 use engine::Engine;
 use events::Events;
@@ -99,8 +100,9 @@ fn run(args: Args) -> Result<(), String> {
 
     // The monitor is best effort: without it the posture checks still run.
     let (notice_tx, notices) = mpsc::channel(256);
+    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel();
     let monitor = if config.modules.persistence {
-        start_monitor(&roots, &config, &state_dir, &notice_tx)
+        start_monitor(&roots, &config, &state_dir, &notice_tx, &refresh_tx)
             .map_err(|e| warn!("the persistence monitor is off: {e}"))
             .ok()
     } else {
@@ -113,7 +115,7 @@ fn run(args: Args) -> Result<(), String> {
         Duration::from_secs(60 * u64::from(config.transaction.timeout_minutes.clamp(1, 120)));
     let window_setup = monitor
         .as_ref()
-        .map(|p| (p.monitor.clone(), notice_tx.clone(), timeout));
+        .map(|p| (p.monitor.clone(), notice_tx.clone(), refresh_tx, timeout));
     let service_roots = roots.clone();
     let protection = monitor
         .is_some()
@@ -136,7 +138,9 @@ fn run(args: Args) -> Result<(), String> {
         engine.set_protection(PROTECTION_FALLBACK);
         // Its own thread, not the runtime's: checking programs takes a while, and shutting
         // down must not wait for it.
-        std::thread::spawn(move || load_programs(&roots, &watch, &state_dir, &protection_tx));
+        std::thread::spawn(move || {
+            protect(&roots, &watch, &state_dir, &protection_tx, &refresh_rx);
+        });
     }
 
     runtime.block_on(serve(
@@ -156,41 +160,56 @@ fn run(args: Args) -> Result<(), String> {
     ))
 }
 
-/// What the loader thread reports.
-enum Loaded {
-    /// The mode is now this, for this reason.
-    Mode(&'static str, String),
-    /// The attached programs. Holding them keeps them attached (T08).
-    Hooks(Box<Hooks>),
-}
-
-fn load_programs(roots: &Roots, watch: &Watch, state_dir: &Path, out: &mpsc::Sender<Loaded>) {
-    match bpf::start::attach(roots, watch, state_dir) {
-        Ok(hooks) => {
-            let _ = out.blocking_send(Loaded::Hooks(Box::new(hooks)));
-            let _ = out.blocking_send(Loaded::Mode(
-                PROTECTION_AUDIT,
-                "the kernel programs are recording; nothing is blocked".to_owned(),
-            ));
-        }
+/// The thread that owns the kernel programs: loads them, then waits for reasons to bring
+/// their maps up to date. It ends when nothing can ask any more, which detaches them.
+fn protect(
+    roots: &Roots,
+    watch: &Watch,
+    state_dir: &Path,
+    out: &mpsc::Sender<(&'static str, String)>,
+    asked: &RefreshReceiver<Refresh>,
+) {
+    let mut protection = match bpf::start::attach(roots, watch, state_dir) {
+        Ok(protection) => protection,
         Err(reason) => {
-            let _ = out.blocking_send(Loaded::Mode(PROTECTION_FALLBACK, reason));
+            let _ = out.blocking_send((PROTECTION_FALLBACK, reason));
+            return;
         }
+    };
+    let reason = "the kernel programs are recording; nothing is blocked".to_owned();
+    let _ = out.blocking_send((PROTECTION_AUDIT, reason));
+    while let Ok(mut what) = asked.recv() {
+        // Several requests that arrived meanwhile are one piece of work.
+        for more in asked.try_iter() {
+            if more == Refresh::All {
+                what = Refresh::All;
+            }
+        }
+        protection.refresh(what);
     }
 }
 
 /// What reaches the serving loop from other threads.
 struct Incoming {
     notices: mpsc::Receiver<Notice>,
-    protection: mpsc::Receiver<Loaded>,
+    /// The mode changed, with why.
+    protection: mpsc::Receiver<(&'static str, String)>,
 }
+
+/// What the transaction window is made from, and how long one may stay open.
+type WindowSetup = (
+    Arc<Mutex<Monitor>>,
+    mpsc::Sender<Notice>,
+    RefreshSender<Refresh>,
+    Duration,
+);
 
 /// What the D-Bus object is made from, besides the engine.
 struct Interface {
     events: Events,
     roots: Roots,
     /// For the transaction window; `None` when the persistence monitor is off.
-    window: Option<(Arc<Mutex<Monitor>>, mpsc::Sender<Notice>, Duration)>,
+    window: Option<WindowSetup>,
 }
 
 /// The watcher, and the monitor its changes go to.
@@ -212,6 +231,7 @@ fn start_monitor(
     config: &Config,
     state_dir: &std::path::Path,
     notices: &mpsc::Sender<Notice>,
+    refresh: &RefreshSender<Refresh>,
 ) -> Result<Persistence, String> {
     let (monitor, rules) = Monitor::new(roots, &config.watch, state_dir)?;
     for p in &rules.problems {
@@ -225,7 +245,10 @@ fn start_monitor(
     let watcher = {
         let monitor = monitor.clone();
         let notices = notices.clone();
+        let refresh = refresh.clone();
         Watcher::start(targets, Options::default(), move |report| {
+            // A replaced file has a new identity. Nobody listens when the programs are off.
+            let _ = refresh.send(Refresh::Watch);
             let found = monitor
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -274,8 +297,8 @@ async fn serve(
         roots,
         window,
     } = interface;
-    let window = window.map(|(monitor, notices, timeout)| {
-        let window = Window::new(monitor, notices, timeout);
+    let window = window.map(|(monitor, notices, refresh, timeout)| {
+        let window = Window::new(monitor, notices, refresh, timeout);
         window.resume(now());
         window
     });
@@ -297,19 +320,15 @@ async fn serve(
     // A timer future, not a loop that wakes up: the process sleeps until the next tick.
     let mut timer = interval_at(Instant::now() + period, period);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut hooks = None;
     loop {
         tokio::select! {
             // A closed channel (monitor off) disables this branch.
             Some(n) = incoming.notices.recv() => notify_event(&conn, &n).await,
-            Some(loaded) = incoming.protection.recv() => match loaded {
-                Loaded::Mode(mode, reason) => {
-                    info!("protection: {mode}: {reason}");
-                    engine.set_protection(mode);
-                    notify_protection(&conn, mode, &reason).await;
-                }
-                Loaded::Hooks(loaded) => hooks = Some(loaded),
-            },
+            Some((mode, reason)) = incoming.protection.recv() => {
+                info!("protection: {mode}: {reason}");
+                engine.set_protection(mode);
+                notify_protection(&conn, mode, &reason).await;
+            }
             _ = timer.tick() => {
                 if let Some(p) = &persistence {
                     p.monitor.lock().unwrap_or_else(PoisonError::into_inner).prune(now());
@@ -329,7 +348,6 @@ async fn serve(
         }
     }
     info!("shutting down");
-    drop(hooks);
     drop(persistence);
     drop(conn);
     Ok(())

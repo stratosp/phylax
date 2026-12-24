@@ -306,6 +306,22 @@ mod tests {
     }
 
     #[test]
+    fn a_file_replaced_by_rename_is_a_new_entry_and_the_old_one_is_gone() {
+        // T04: how editors save. The refresh must follow the file to its new identity.
+        let t = Tree::new();
+        t.file("etc/ld.so.preload");
+        let before = t.plan();
+        let old = t.key("etc/ld.so.preload");
+        t.file("etc/new");
+        fs::rename(t.0.join("etc/new"), t.0.join("etc/ld.so.preload")).unwrap();
+        let after = t.plan();
+        let new = t.key("etc/ld.so.preload");
+        assert_ne!(old, new);
+        assert!(after.watch.contains_key(&new));
+        assert!(crate::bpf::refresh::gone(&before.watch, &after.watch).contains(&old));
+    }
+
+    #[test]
     fn what_exists_is_watched_and_what_is_above_it_cannot_be_moved_away() {
         let t = Tree::new();
         t.dir("etc/systemd/system");
