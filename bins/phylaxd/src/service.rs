@@ -10,6 +10,7 @@ use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface};
 
+use crate::bpf::refresh::Refresh;
 use crate::engine::{Engine, EngineError};
 use crate::events::Events;
 use crate::transaction::{self, Window};
@@ -176,6 +177,10 @@ impl Service {
             .map_err(|_| refused())?;
         if header.sender().map(zbus::names::UniqueName::as_str) != Some(owner.as_str()) {
             return Err(refused());
+        }
+        // It may have put a file back, which gives it a new identity.
+        if let Some(window) = &self.window {
+            window.refresh(Refresh::Watch);
         }
         Ok(())
     }

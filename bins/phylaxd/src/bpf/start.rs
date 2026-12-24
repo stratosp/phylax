@@ -5,8 +5,9 @@
 //! disk. The programs detach when the returned [`Hooks`] are dropped or the process exits
 //! (T08): nothing is pinned.
 //!
-//! Not yet: the trusted set is not updated after a package transaction.
+//! Afterwards [`Protection::refresh`] keeps the maps true (see [`super::refresh`]).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -17,12 +18,13 @@ use phylax_core::paths::WatchedPaths;
 use phylax_core::roles::{Role, role};
 use phylax_core::roots::Roots;
 use phylax_pkgtrust::verify::Verifier;
-use phylax_pkgtrust::{Options, PackageIndex, SyncDatabases};
+use phylax_pkgtrust::{Options, PackageIndex, PackageRef, SyncDatabases};
 use tracing::{info, warn};
 
 use super::devs::Mounts;
 use super::hooks::{Hooks, load};
-use super::watchmap;
+use super::refresh::{Ledger, Refresh, gone};
+use super::watchmap::{self, Plan};
 
 /// Where the package installs the kernel programs, under the root.
 const OBJECT: &str = "usr/lib/phylax/phylax-bpf.o";
@@ -41,38 +43,45 @@ fn check(roots: &Roots) -> Result<PathBuf, String> {
     Ok(object)
 }
 
+/// The attached programs and what is in their maps. Dropping it detaches them (T08).
+pub struct Protection {
+    hooks: Hooks,
+    roots: Roots,
+    watch: Watch,
+    state_dir: PathBuf,
+    /// What the watch maps hold.
+    plan: Plan,
+    /// What the trusted set holds.
+    ledger: Ledger,
+    /// Paths already reported as not fully covered.
+    reported: BTreeSet<String>,
+}
+
 /// Loads the programs, fills the watch maps and the trusted set, and only then attaches in
 /// audit mode. Processes already running get their trust from the kernel programs, by their
 /// parents, the first time it matters. The package index cache goes in `state_dir`.
 ///
 /// # Errors
 /// One plain line saying why blocking cannot work here. Nothing stays attached.
-pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Hooks, String> {
+pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protection, String> {
     let object = check(roots)?;
-    let mut hooks = load(&object, &roots.sys.join("kernel/btf/vmlinux"))
+    let hooks = load(&object, &roots.sys.join("kernel/btf/vmlinux"))
         .map_err(|e| format!("the kernel programs did not load: {e}"))?;
-    let watched = WatchedPaths::resolve(roots, watch)
-        .map_err(|e| format!("cannot read the list of users: {e}"))?;
-    let mounts =
-        Mounts::read(&roots.proc).map_err(|e| format!("cannot read the mount table: {e}"))?;
-    let plan = watchmap::plan(roots, &watched, &mounts);
-    for ((dev, ino), val) in &plan.watch {
-        hooks
-            .watch(*dev, *ino, *val)
-            .map_err(|e| format!("cannot fill the watch map: {e}"))?;
-    }
-    for ((dev, ino, name), val) in &plan.missing {
-        hooks
-            .watch_missing(*dev, *ino, name, *val)
-            .map_err(|e| format!("cannot fill the watch map: {e}"))?;
-    }
-    for (path, why) in &plan.uncovered {
-        info!("{path}: {why}");
-    }
+    let mut protection = Protection {
+        hooks,
+        roots: roots.clone(),
+        watch: watch.clone(),
+        state_dir: state_dir.to_owned(),
+        plan: Plan::default(),
+        ledger: Ledger::default(),
+        reported: BTreeSet::new(),
+    };
+    protection.refresh_watch()?;
     // Without a trusted set every program counts as untrusted; audit mode refuses nothing.
-    if let Err(e) = trust_programs(roots, state_dir, &mut hooks) {
+    if let Err(e) = protection.refresh_trusted() {
         warn!("cannot list the trusted programs: {e}");
     }
+    let hooks = &mut protection.hooks;
     hooks
         .set_mode(mode::AUDIT)
         .map_err(|e| format!("cannot switch to audit mode: {e}"))?;
@@ -84,10 +93,137 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Hooks, S
     }
     info!(
         "audit mode: watching {} files and folders and {} names not yet created",
-        plan.watch.len(),
-        plan.missing.len()
+        protection.plan.watch.len(),
+        protection.plan.missing.len()
     );
-    Ok(hooks)
+    Ok(protection)
+}
+
+impl Protection {
+    /// Brings the maps up to date. A failure is logged; what was there stays.
+    pub fn refresh(&mut self, what: Refresh) {
+        if let Err(e) = self.refresh_watch() {
+            warn!("cannot refresh what is watched: {e}");
+        }
+        if what == Refresh::All
+            && let Err(e) = self.refresh_trusted()
+        {
+            warn!("cannot refresh the trusted programs: {e}");
+        }
+    }
+
+    /// Makes the watch maps match the files as they are now.
+    fn refresh_watch(&mut self) -> Result<(), String> {
+        let watched = WatchedPaths::resolve(&self.roots, &self.watch)
+            .map_err(|e| format!("cannot read the list of users: {e}"))?;
+        let mounts = Mounts::read(&self.roots.proc)
+            .map_err(|e| format!("cannot read the mount table: {e}"))?;
+        let plan = watchmap::plan(&self.roots, &watched, &mounts);
+        let removed = gone(&self.plan.watch, &plan.watch);
+        let added = gone(&plan.watch, &self.plan.watch).len();
+        // Not at start-up, when everything is new and the summary line says so.
+        if !self.plan.watch.is_empty() && (added > 0 || !removed.is_empty()) {
+            info!(
+                "watched set updated: {added} added, {} removed",
+                removed.len()
+            );
+        }
+        // Removing first makes room; an entry already gone is no problem.
+        for (dev, ino) in removed {
+            let _ = self.hooks.unwatch(dev, ino);
+        }
+        for (dev, ino, name) in gone(&self.plan.missing, &plan.missing) {
+            let _ = self.hooks.unwatch_missing(dev, ino, &name);
+        }
+        let failed = |e| format!("cannot fill the watch map: {e}");
+        for ((dev, ino), val) in &plan.watch {
+            if self.plan.watch.get(&(*dev, *ino)) != Some(val) {
+                self.hooks.watch(*dev, *ino, *val).map_err(failed)?;
+            }
+        }
+        for (key, val) in &plan.missing {
+            if self.plan.missing.get(key) != Some(val) {
+                self.hooks
+                    .watch_missing(key.0, key.1, &key.2, *val)
+                    .map_err(failed)?;
+            }
+        }
+        for (path, why) in &plan.uncovered {
+            if self.reported.insert(path.clone()) {
+                info!("{path}: {why}");
+            }
+        }
+        self.plan = plan;
+        Ok(())
+    }
+
+    /// Lists in the kernel every program of a repository package that is still as installed,
+    /// and takes out what no package has any more. Foreign (AUR and local) packages are left
+    /// out. Only new and reinstalled packages are read again.
+    ///
+    /// # Errors
+    /// One line saying what could not be read. The programs already listed stay.
+    fn refresh_trusted(&mut self) -> Result<(), String> {
+        let options = Options {
+            cache: Some(self.state_dir.join("trustindex.bin")),
+            ..Options::default()
+        };
+        let index = PackageIndex::open_with(&self.roots, &options).map_err(|e| e.to_string())?;
+        let sync = SyncDatabases::load(&self.roots).map_err(|e| e.to_string())?;
+        let mounts = Mounts::read(&self.roots.proc)
+            .map_err(|e| format!("cannot read the mount table: {e}"))?;
+        let verifier = Verifier::new(&self.roots, &index);
+        let local = self.roots.var.join("lib/pacman/local");
+        let mut foreign = 0_u32;
+        let mut current = Vec::new();
+        for package in index.packages() {
+            if sync.is_foreign(&package.name) {
+                foreign += 1;
+                continue;
+            }
+            let record = local
+                .join(format!("{}-{}", package.name, package.version))
+                .join("mtree");
+            let stamp =
+                fs::metadata(record).map_or((0, 0, 0), |m| (m.mtime(), m.mtime_nsec(), m.ino()));
+            current.push(((package.name.clone(), package.version.clone()), stamp));
+        }
+        let roots = &self.roots;
+        let delta = self.ledger.update(current, |(name, version)| {
+            let package = PackageRef {
+                name: name.clone(),
+                version: version.clone(),
+            };
+            verifier
+                .trusted_programs(&package)
+                .into_iter()
+                .filter_map(|program| {
+                    let on_disk = roots
+                        .root
+                        .join(program.strip_prefix("/").unwrap_or(&program));
+                    let meta = fs::metadata(&on_disk).ok()?;
+                    let dev = mounts.kernel_dev(&on_disk)?;
+                    Some(((dev, meta.ino()), flags_of(&program)))
+                })
+                .collect()
+        });
+        for (dev, ino) in &delta.remove {
+            let _ = self.hooks.untrust_exec(*dev, *ino);
+        }
+        for ((dev, ino), flags) in &delta.add {
+            if let Err(e) = self.hooks.trust_exec(*dev, *ino, *flags, 0) {
+                warn!("the trusted set is full or cannot be written: {e}");
+                break;
+            }
+        }
+        info!(
+            "{} trusted programs ({} added, {} removed); {foreign} foreign packages left out",
+            self.ledger.len(),
+            delta.add.len(),
+            delta.remove.len()
+        );
+        Ok(())
+    }
 }
 
 /// The kernel flags for a program, from its file name.
@@ -101,46 +237,6 @@ fn flags_of(program: &Path) -> u32 {
         Some(Role::Pacman) => exec_flag::PACMAN,
         None => 0,
     }
-}
-
-/// Lists in the kernel every program of a repository package that is still as installed.
-/// Foreign (AUR and local) packages are left out. The index cache goes in `state_dir`.
-///
-/// # Errors
-/// One line saying what could not be read or written. The programs already listed stay.
-fn trust_programs(roots: &Roots, state_dir: &Path, hooks: &mut Hooks) -> Result<(), String> {
-    let options = Options {
-        cache: Some(state_dir.join("trustindex.bin")),
-        ..Options::default()
-    };
-    let index = PackageIndex::open_with(roots, &options).map_err(|e| e.to_string())?;
-    let sync = SyncDatabases::load(roots).map_err(|e| e.to_string())?;
-    let mounts =
-        Mounts::read(&roots.proc).map_err(|e| format!("cannot read the mount table: {e}"))?;
-    let verifier = Verifier::new(roots, &index);
-    let (mut listed, mut foreign) = (0_u32, 0_u32);
-    for package in index.packages() {
-        if sync.is_foreign(&package.name) {
-            foreign += 1;
-            continue;
-        }
-        for program in verifier.trusted_programs(package) {
-            let on_disk = roots
-                .root
-                .join(program.strip_prefix("/").unwrap_or(&program));
-            let (Ok(meta), Some(dev)) = (fs::metadata(&on_disk), mounts.kernel_dev(&on_disk))
-            else {
-                continue;
-            };
-            if let Err(e) = hooks.trust_exec(dev, meta.ino(), flags_of(&program), 0) {
-                warn!("the trusted set is full or cannot be written: {e}");
-                return Ok(());
-            }
-            listed += 1;
-        }
-    }
-    info!("{listed} trusted programs; {foreign} foreign packages left out");
-    Ok(())
 }
 
 #[cfg(test)]
