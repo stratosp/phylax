@@ -67,6 +67,16 @@ rejects. The walk keeps its running results in map memory (on the stack its stat
 verifier's million-instruction limit), and hooks create a missing record before calling
 `judge::decide`, not inside it (together they pass the stack limit).
 
+## Hook arguments
+
+A program reads its hook's arguments by position, and the kernel does not check that. Linux 7.4
+added an `idmap` as the first argument of `inode_create`, `mkdir`, `mknod`, `symlink` and `link`;
+the programs then read the wrong argument and allowed every creation without any error. So each of
+those has a second program (`<hook>_idmap`), and the loader (`bins/phylaxd/src/bpf/args.rs`)
+picks one by the argument names in the kernel's BTF. A layout it does not know is not loaded. A
+new hook, or a new argument read, needs its row there. **Run the privileged tests after a kernel
+upgrade:** CI cannot.
+
 ## Privileged tests
 
 `cargo test -p phylaxd bpf` includes tests that load the object, attach all hooks and exercise

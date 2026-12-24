@@ -115,6 +115,15 @@ pub fn inode_create(ctx: LsmContext) -> i32 {
     on_new(hook::INODE_CREATE, ctx.arg(0), ctx.arg(1))
 }
 
+/// [`inode_create`] on kernels that pass an `idmap` first (Linux 7.4 on).
+#[lsm(hook = "inode_create")]
+pub fn inode_create_idmap(ctx: LsmContext) -> i32 {
+    if current_mode() == mode::OFF {
+        return 0;
+    }
+    on_new(hook::INODE_CREATE, ctx.arg(1), ctx.arg(2))
+}
+
 /// `inode_mkdir`: a new directory.
 #[lsm(hook = "inode_mkdir")]
 pub fn inode_mkdir(ctx: LsmContext) -> i32 {
@@ -122,6 +131,15 @@ pub fn inode_mkdir(ctx: LsmContext) -> i32 {
         return 0;
     }
     on_new(hook::INODE_MKDIR, ctx.arg(0), ctx.arg(1))
+}
+
+/// [`inode_mkdir`] on kernels that pass an `idmap` first (Linux 7.4 on).
+#[lsm(hook = "inode_mkdir")]
+pub fn inode_mkdir_idmap(ctx: LsmContext) -> i32 {
+    if current_mode() == mode::OFF {
+        return 0;
+    }
+    on_new(hook::INODE_MKDIR, ctx.arg(1), ctx.arg(2))
 }
 
 /// `inode_mknod`: a new special file.
@@ -133,6 +151,15 @@ pub fn inode_mknod(ctx: LsmContext) -> i32 {
     on_new(hook::INODE_MKNOD, ctx.arg(0), ctx.arg(1))
 }
 
+/// [`inode_mknod`] on kernels that pass an `idmap` first (Linux 7.4 on).
+#[lsm(hook = "inode_mknod")]
+pub fn inode_mknod_idmap(ctx: LsmContext) -> i32 {
+    if current_mode() == mode::OFF {
+        return 0;
+    }
+    on_new(hook::INODE_MKNOD, ctx.arg(1), ctx.arg(2))
+}
+
 /// `inode_symlink`: a symlink planted in, or over, a watched location.
 #[lsm(hook = "inode_symlink")]
 pub fn inode_symlink(ctx: LsmContext) -> i32 {
@@ -140,6 +167,15 @@ pub fn inode_symlink(ctx: LsmContext) -> i32 {
         return 0;
     }
     on_new(hook::INODE_SYMLINK, ctx.arg(0), ctx.arg(1))
+}
+
+/// [`inode_symlink`] on kernels that pass an `idmap` first (Linux 7.4 on).
+#[lsm(hook = "inode_symlink")]
+pub fn inode_symlink_idmap(ctx: LsmContext) -> i32 {
+    if current_mode() == mode::OFF {
+        return 0;
+    }
+    on_new(hook::INODE_SYMLINK, ctx.arg(1), ctx.arg(2))
 }
 
 /// `inode_link`: a hard link; judged by the directory that gets the new name. (The link's
@@ -150,6 +186,15 @@ pub fn inode_link(ctx: LsmContext) -> i32 {
         return 0;
     }
     on_new(hook::INODE_LINK, ctx.arg(1), ctx.arg(2))
+}
+
+/// [`inode_link`] on kernels that pass an `idmap` first (Linux 7.4 on).
+#[lsm(hook = "inode_link")]
+pub fn inode_link_idmap(ctx: LsmContext) -> i32 {
+    if current_mode() == mode::OFF {
+        return 0;
+    }
+    on_new(hook::INODE_LINK, ctx.arg(2), ctx.arg(3))
 }
 
 /// `inode_rename`: out of, into, or over a watched location, and of an ancestor of one.
