@@ -19,7 +19,7 @@ use aya_ebpf::helpers::{
 };
 use phylax_bpf_abi::{
     AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, EPERM, Event, MAX_DEPTH, MissingKey, NAME_HASH_INIT,
-    NAME_MAX_BYTES, RecentKey, UNLIMITED_USES, WatchKey, WatchVal, kind, mode, name_hash_finish,
+    NAME_MAX_BYTES, RecentKey, RecentVal, UNLIMITED_USES, WatchKey, WatchVal, kind, mode, name_hash_finish,
     name_hash_step, tier, verdict,
 };
 
@@ -40,6 +40,8 @@ pub struct Hit {
     pub dev: u32,
     /// Inode of the identity that matched.
     pub ino: u64,
+    /// Directories between the watched one that matched and the target.
+    pub depth: u8,
 }
 
 /// One event a second per (program, location, hook).
@@ -81,7 +83,7 @@ fn on_watched_device(dev: u32) -> bool {
 #[inline(always)]
 fn climb(dentry: u64, dev: u32) -> Option<Hit> {
     let mut current = dentry;
-    for _ in 0..MAX_DEPTH {
+    for depth in 0..MAX_DEPTH {
         let parent = ptr_field(current, &off::OFF_DENTRY_D_PARENT)?;
         if parent == current {
             return None; // the root of the file system
@@ -92,7 +94,7 @@ fn climb(dentry: u64, dev: u32) -> Option<Hit> {
         let ino = ptr_field(inode, &off::OFF_INODE_I_INO)?;
         let val = lookup(dev, ino);
         if val.kind == kind::DIR {
-            return Some(Hit { val, dev, ino });
+            return Some(Hit { val, dev, ino, depth: depth as u8 });
         }
         current = parent;
     }
@@ -110,7 +112,7 @@ pub fn existing(dentry: u64, ancestors: bool, out: &mut Hit) -> bool {
     }
     let val = lookup(dev, ino);
     if val.kind != 0 && (val.kind != kind::ANCESTOR || ancestors) {
-        *out = Hit { val, dev, ino };
+        *out = Hit { val, dev, ino, depth: 0 };
         return true;
     }
     match climb(dentry, dev) {
@@ -155,7 +157,7 @@ pub fn new_entry(dir: u64, dentry: u64, out: &mut Hit) -> bool {
     let val = lookup(dev, ino);
     if val.kind != 0 {
         if val.kind == kind::DIR {
-            *out = Hit { val, dev, ino };
+            *out = Hit { val, dev, ino, depth: 0 };
             return true;
         }
         if val.kind == kind::ANCESTOR
@@ -168,7 +170,7 @@ pub fn new_entry(dir: u64, dentry: u64, out: &mut Hit) -> bool {
                 None => NOT_WATCHED,
             };
             if found.kind != 0 {
-                *out = Hit { val: found, dev, ino };
+                *out = Hit { val: found, dev, ino, depth: 0 };
                 return true;
             }
         }
@@ -192,7 +194,7 @@ pub fn inode_only(inode: u64, out: &mut Hit) -> bool {
     }
     let val = lookup(dev, ino);
     if val.kind != 0 && val.kind != kind::ANCESTOR {
-        *out = Hit { val, dev, ino };
+        *out = Hit { val, dev, ino, depth: 0 };
         return true;
     }
     false
@@ -295,16 +297,19 @@ fn emit(
             hook: u32::from(hook),
             pad: 0,
         };
-        if let Some(last) = RECENT.get_ptr_mut(&key) {
-            // SAFETY: pointer from the map lookup, valid for this program run.
-            if now.wrapping_sub(unsafe { *last }) < EVENT_INTERVAL_NS {
+        if let Some(seen) = RECENT.get_ptr_mut(&key) {
+            // SAFETY: pointer from the map lookup, valid for this program run. There are no
+            // atomics on this target: two threads at once may count as one.
+            unsafe { (*seen).attempts += 1 };
+            // SAFETY: as above.
+            if now.wrapping_sub(unsafe { (*seen).last_ns }) < EVENT_INTERVAL_NS {
                 count(COUNT_SUPPRESSED);
                 return;
             }
             // SAFETY: as above.
-            unsafe { *last = now };
+            unsafe { (*seen).last_ns = now };
         } else {
-            let _ = RECENT.insert(&key, &now, 0);
+            let _ = RECENT.insert(&key, &RecentVal { last_ns: now, attempts: 1 }, 0);
         }
     }
     let Some(mut entry) = EVENTS.reserve::<Event>(0) else {
@@ -327,7 +332,8 @@ fn emit(
         culprit: *culprit,
         name_len: 0,
         culprit_kind: ckind,
-        pad1: [0; 6],
+        depth: hit.depth,
+        pad1: [0; 5],
         name: [0; 64],
     };
     if let Some(name_ptr) = dentry

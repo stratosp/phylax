@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use phylax_bpf_abi::{exec_flag, mode};
 use phylax_core::config::Watch;
@@ -22,9 +23,11 @@ use phylax_pkgtrust::{Options, PackageIndex, PackageRef, SyncDatabases};
 use tracing::{info, warn};
 
 use super::devs::Mounts;
+use super::hooks::Records;
 use super::hooks::{Hooks, load};
 use super::refresh::{Ledger, Refresh, gone};
 use super::watchmap::{self, Plan};
+use crate::refusals::Locations;
 
 /// Where the package installs the kernel programs, under the root.
 const OBJECT: &str = "usr/lib/phylax/phylax-bpf.o";
@@ -55,6 +58,8 @@ pub struct Protection {
     ledger: Ledger,
     /// Paths already reported as not fully covered.
     reported: BTreeSet<String>,
+    /// Where the watched identities are, shared with the recorder.
+    places: Arc<Mutex<Locations>>,
 }
 
 /// Loads the programs, fills the watch maps and the trusted set, and only then attaches in
@@ -75,6 +80,7 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protecti
         plan: Plan::default(),
         ledger: Ledger::default(),
         reported: BTreeSet::new(),
+        places: Arc::default(),
     };
     protection.refresh_watch()?;
     // Without a trusted set every program counts as untrusted; audit mode refuses nothing.
@@ -100,6 +106,12 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protecti
 }
 
 impl Protection {
+    /// What the programs report, and where the watched identities are: for the recorder.
+    /// `None` after the first call.
+    pub fn take_records(&mut self) -> Option<(Records, Arc<Mutex<Locations>>)> {
+        Some((self.hooks.take_records()?, self.places.clone()))
+    }
+
     /// Brings the maps up to date. A failure is logged; what was there stays.
     pub fn refresh(&mut self, what: Refresh) {
         if let Err(e) = self.refresh_watch() {
@@ -153,6 +165,10 @@ impl Protection {
                 info!("{path}: {why}");
             }
         }
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(plan.paths.clone());
         self.plan = plan;
         Ok(())
     }
