@@ -46,6 +46,8 @@ const KIND_ENUM64: u32 = 19;
 const TYPE_HEADER: usize = 12;
 /// Size of a struct or union member record: name, type, offset.
 const MEMBER: usize = 12;
+/// Size of a function parameter record: name, type.
+const PARAM: usize = 8;
 
 /// Why a field offset could not be found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,8 @@ pub enum BtfError {
     NoStruct(String),
     /// More than one struct has this name, so the offset would be a guess.
     AmbiguousStruct(String),
+    /// No function with this name exists in the BTF.
+    NoFunction(String),
     /// The struct has no member with this name.
     NoMember {
         /// The struct that was searched.
@@ -78,6 +82,7 @@ impl fmt::Display for BtfError {
         match self {
             Self::Malformed(why) => write!(f, "kernel BTF is not usable: {why}"),
             Self::NoStruct(s) => write!(f, "kernel BTF has no struct {s}"),
+            Self::NoFunction(s) => write!(f, "kernel BTF has no function {s}"),
             Self::AmbiguousStruct(s) => write!(f, "kernel BTF has more than one struct {s}"),
             Self::NoMember { strukt, member } => {
                 write!(f, "kernel struct {strukt} has no member {member}")
@@ -289,6 +294,31 @@ impl Btf {
         }
     }
 
+    /// The parameter names of the kernel function `name`.
+    ///
+    /// # Errors
+    /// [`BtfError::NoFunction`] or [`BtfError::Malformed`].
+    pub fn func_params(&self, name: &str) -> Result<Vec<String>, BtfError> {
+        for &rel in &self.index {
+            let rec = self.record_at(rel as usize)?;
+            if rec.kind != KIND_FUNC || self.name(rec.name_off) != name {
+                continue;
+            }
+            let proto = self.record(rec.size_or_type)?;
+            if proto.kind != KIND_FUNC_PROTO {
+                return Err(BtfError::Malformed("a function without a prototype"));
+            }
+            return (0..proto.vlen)
+                .map(|n| {
+                    u32_at(&self.data, proto.extra + n * PARAM)
+                        .map(|off| self.name(off).to_owned())
+                        .ok_or(BtfError::Malformed("parameter is cut short"))
+                })
+                .collect();
+        }
+        Err(BtfError::NoFunction(name.to_owned()))
+    }
+
     /// Searches struct or union `id` for `member`. The outer `Option` is "was it found"; the
     /// placement says whether it is a bit-field. Offsets are in bits.
     fn find_member(
@@ -359,8 +389,24 @@ fn extra_len(rec: &Record) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// A BTF with one function, taking parameters with these names.
+    pub(crate) fn function(name: &str, params: &[&str]) -> Btf {
+        let mut b = Builder::new();
+        b.int("int");
+        let vlen = u32::try_from(params.len()).unwrap();
+        b.rec("", KIND_FUNC_PROTO, false, vlen, 1);
+        for param in params {
+            let n = b.string(param);
+            for w in [n, 1] {
+                b.types.extend_from_slice(&w.to_le_bytes());
+            }
+        }
+        b.rec(name, KIND_FUNC, false, 0, 2);
+        Btf::parse(b.finish()).unwrap()
+    }
 
     /// Builds a small BTF blob: strings first, then type records.
     #[derive(Default)]

@@ -9,6 +9,7 @@
     reason = "events, allow rules and enforcing arrive with the rest of #68 and #69"
 )]
 
+pub mod args;
 pub mod btf;
 pub mod devs;
 pub mod hooks;

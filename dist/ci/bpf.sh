@@ -32,6 +32,12 @@ hooks=$(sed -n '/pub const ALL/,/];/p' ../phylax-bpf-abi/src/lib.rs \
 for hook in $hooks; do
     grep -q " lsm/$hook " <<<"$sections" || { echo "object has no lsm/$hook section" >&2; exit 1; }
 done
+# Linux 7.4 passes an idmap first to the hooks that create files, so each has a second
+# program (bins/phylaxd/src/bpf/args.rs).
+programs=$(readelf -s -W "$obj")
+for hook in inode_create inode_mkdir inode_mknod inode_symlink inode_link; do
+    grep -qw "${hook}_idmap" <<<"$programs" || { echo "object has no ${hook}_idmap program" >&2; exit 1; }
+done
 # The globals the loader fills in must be in the object (see bins/phylaxd/src/bpf/offsets.rs),
 # and so must the maps it opens (bins/phylaxd/src/bpf/hooks.rs).
 symbols=$(readelf -s -W "$obj")
