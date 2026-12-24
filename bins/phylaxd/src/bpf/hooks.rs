@@ -21,6 +21,7 @@ use phylax_bpf_abi::{
     TaskRecord, TaskState, WatchKey, WatchVal, hook, name_hash,
 };
 
+use super::args;
 use super::btf::{Btf, BtfError};
 use super::offsets::{FIELDS, ResolveError, resolve};
 
@@ -61,7 +62,7 @@ pub struct Hooks {
     /// Keeps the programs (and so their attachments) alive.
     ebpf: Ebpf,
     /// Programs loaded and waiting to be attached, with whether each is required.
-    pending: Vec<(&'static str, bool)>,
+    pending: Vec<(&'static str, String, bool)>,
     /// Hooks that were attached.
     pub attached: Vec<&'static str>,
     /// Optional hooks the kernel does not have, with the reason.
@@ -89,6 +90,11 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let btf =
         Btf::parse(std::fs::read(kernel_btf).map_err(LoadError::Read)?).map_err(LoadError::Btf)?;
     let offsets = resolve(&btf, FIELDS).map_err(LoadError::Offset)?;
+    // Which program fits each hook's arguments on this kernel, decided while the BTF is here.
+    let programs: Vec<(&'static str, bool, Result<String, String>)> = hook::ALL
+        .iter()
+        .map(|&(_, name, required)| (name, required, args::program(&btf, name)))
+        .collect();
     drop(btf);
 
     // Parsed once and shared: the table is some 15 MiB of small allocations, and a second copy
@@ -103,19 +109,20 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
 
     let mut pending = Vec::new();
     let mut skipped = Vec::new();
-    for &(_, name, required) in hook::ALL {
-        let outcome = (|| -> Result<(), String> {
+    for (name, required, fits) in programs {
+        let outcome = (|| -> Result<String, String> {
+            let symbol = fits?;
             let program: &mut Lsm = ebpf
-                .program_mut(name)
+                .program_mut(&symbol)
                 .ok_or_else(|| "the object has no such program".to_owned())?
                 .try_into()
                 .map_err(|e| format!("{e}"))?;
             // Debug, not Display: the verifier log is only in the Debug form.
             program.load(name, &kernel).map_err(|e| format!("{e:?}"))?;
-            Ok(())
+            Ok(symbol)
         })();
         match outcome {
-            Ok(()) => pending.push((name, required)),
+            Ok(symbol) => pending.push((name, symbol, required)),
             Err(why) if required => return Err(LoadError::Aya(format!("hook {name}: {why}"))),
             Err(why) => skipped.push((name, why.lines().next().unwrap_or("").to_owned())),
         }
@@ -161,11 +168,11 @@ impl Hooks {
     /// [`LoadError::Aya`] if a required hook cannot be attached; drop the value to detach the
     /// others.
     pub fn attach(&mut self) -> Result<(), LoadError> {
-        for (name, required) in std::mem::take(&mut self.pending) {
+        for (name, symbol, required) in std::mem::take(&mut self.pending) {
             let outcome = (|| -> Result<(), String> {
                 let program: &mut Lsm = self
                     .ebpf
-                    .program_mut(name)
+                    .program_mut(&symbol)
                     .ok_or_else(|| "the object has no such program".to_owned())?
                     .try_into()
                     .map_err(|e| format!("{e}"))?;
