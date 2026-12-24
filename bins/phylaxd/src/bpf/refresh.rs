@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use phylax_bpf_abi::{FileId, TaskState, culprit_kind, task_flag, trust};
+
 /// What to bring up to date.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
@@ -21,6 +23,34 @@ pub type Package = (String, String);
 pub type Stamp = (i64, i64, u64);
 /// A program's identity and kernel flags.
 pub type Program = ((u32, u64), u32);
+
+/// A file as the kernel saw it: device, inode, change time (seconds and nanoseconds) and size.
+pub type Identity = (u32, u64, i64, u32, u64);
+
+/// The identity part of a kernel file id (the generation is left out: user space cannot read
+/// it).
+#[must_use]
+pub fn identity(file: &FileId) -> Identity {
+    (
+        file.dev,
+        file.ino,
+        file.ctime_sec,
+        file.ctime_nsec,
+        file.size,
+    )
+}
+
+/// Whether a process is untrusted only because of a program that has since been verified, so
+/// it should be judged again. After an upgrade a new program can run before it is listed:
+/// systemd re-executes itself during its own upgrade. A process that was tampered with, or
+/// is blamed on a script or an interpreter, keeps its verdict.
+#[must_use]
+pub fn judge_again(state: &TaskState, verified: &HashSet<Identity>) -> bool {
+    state.trust == trust::UNTRUSTED
+        && state.culprit_kind == culprit_kind::EXECUTABLE
+        && state.flags & task_flag::TAINTED == 0
+        && verified.contains(&identity(&state.culprit))
+}
 
 /// What to do to the trusted set. Remove first: a new file may reuse an old inode number.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -166,6 +196,58 @@ mod tests {
         let (delta, _) = run(&mut ledger, &[("z", "1", 1, &[10])]);
         assert_eq!(delta.remove, []);
         assert_eq!(delta.add, [id(10)]);
+    }
+
+    #[test]
+    fn only_a_process_blamed_on_a_program_now_verified_is_judged_again() {
+        // T02, T10
+        let culprit = FileId {
+            dev: 1,
+            ino: 10,
+            ctime_sec: 5,
+            ctime_nsec: 6,
+            size: 7,
+            ..FileId::default()
+        };
+        let blamed = TaskState {
+            trust: trust::UNTRUSTED,
+            culprit_kind: culprit_kind::EXECUTABLE,
+            culprit,
+            ..TaskState::default()
+        };
+        let verified = HashSet::from([identity(&culprit)]);
+        assert!(judge_again(&blamed, &verified));
+
+        assert!(!judge_again(&blamed, &HashSet::new()));
+        let kept = [
+            TaskState {
+                flags: task_flag::TAINTED,
+                ..blamed
+            },
+            TaskState {
+                culprit_kind: culprit_kind::INTERPRETER,
+                ..blamed
+            },
+            TaskState {
+                culprit_kind: culprit_kind::SCRIPT,
+                ..blamed
+            },
+            TaskState {
+                trust: trust::TRUSTED,
+                ..blamed
+            },
+            // The same inode number given to a later file.
+            TaskState {
+                culprit: FileId {
+                    ctime_sec: 4,
+                    ..culprit
+                },
+                ..blamed
+            },
+        ];
+        for state in kept {
+            assert!(!judge_again(&state, &verified), "{state:?}");
+        }
     }
 
     #[test]

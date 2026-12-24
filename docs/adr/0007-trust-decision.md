@@ -382,3 +382,26 @@ into the kernel. It cannot: with the capabilities the daemon has, the kernel ref
 5. There is no rescan and no second implementation of the rule in user space. `SEED` still
    overrides the walk and only the privileged tests use it.
 
+## Addendum (24 December 2026): judging again after an upgrade (#68)
+
+A program a package has just installed is listed only after the transaction window closes, so it
+can run first: systemd re-executes itself during its own upgrade. It is then recorded as
+untrusted, and everything it starts inherits that. After adding programs to `trusted_exec`,
+`phylaxd` therefore deletes the records that are untrusted **only** because of one of them:
+
+- the culprit is an executable with the same device, inode, change time and size as a file
+  just verified, so a reused inode number does not match;
+- the process was not tampered with (`TAINTED`), and the blame is not on a script or an
+  interpreter.
+
+The kernel then works the record out again as it does for processes running at start-up (the
+addendum of 23 December), from what the process and its parents run now. This loosens "a record
+is never computed twice", with these limits:
+
+- A record names only the first untrusted program. If an unlisted program ran **under** one
+  that was not yet listed, started something trusted and exited, that second thing is judged by
+  what it runs now and can come out trusted. It needs a program to be running unlisted in the
+  short time between an installation and the refresh.
+- The walk is stricter than the exec rule for interpreters: a shell-script service started in
+  that time stays untrusted until it is restarted.
+

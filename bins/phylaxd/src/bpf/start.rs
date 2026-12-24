@@ -7,7 +7,7 @@
 //!
 //! Afterwards [`Protection::refresh`] keeps the maps true (see [`super::refresh`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -189,6 +189,7 @@ impl Protection {
             current.push(((package.name.clone(), package.version.clone()), stamp));
         }
         let roots = &self.roots;
+        let mut now_verified = HashSet::new();
         let delta = self.ledger.update(current, |(name, version)| {
             let package = PackageRef {
                 name: name.clone(),
@@ -203,6 +204,13 @@ impl Protection {
                         .join(program.strip_prefix("/").unwrap_or(&program));
                     let meta = fs::metadata(&on_disk).ok()?;
                     let dev = mounts.kernel_dev(&on_disk)?;
+                    now_verified.insert((
+                        dev,
+                        meta.ino(),
+                        meta.ctime(),
+                        u32::try_from(meta.ctime_nsec()).ok()?,
+                        meta.len(),
+                    ));
                     Some(((dev, meta.ino()), flags_of(&program)))
                 })
                 .collect()
@@ -222,6 +230,13 @@ impl Protection {
             delta.add.len(),
             delta.remove.len()
         );
+        // Processes that ran a new program before it was listed (systemd, after its own
+        // upgrade) are judged again. At start-up there are no records yet.
+        match self.hooks.rejudge(&now_verified) {
+            Ok(0) => {}
+            Ok(n) => info!("{n} processes will be judged again: their program is now verified"),
+            Err(e) => warn!("cannot judge processes again: {e}"),
+        }
         Ok(())
     }
 }
