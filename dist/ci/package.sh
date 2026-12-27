@@ -14,7 +14,7 @@ useradd -m builder
 build=/home/builder/pkg
 mkdir "$build"
 # Build the commit under test, not whatever the default branch is.
-sed 's|git+https://github.com/stratosp/phylax.git|git+file:///src|' /src/dist/PKGBUILD >"$build/PKGBUILD"
+sed 's|git+https://github.com/stratosp/phylax-monitor.git|git+file:///src|' /src/dist/PKGBUILD >"$build/PKGBUILD"
 chown -R builder: "$build"
 cd "$build"
 runuser -u builder -- makepkg --noconfirm --nocheck --cleanbuild

@@ -382,7 +382,7 @@ GUI; tracing + tracing-journald; cargo-deny.
 
 ## 8. Decisions and open items
 
-Decided: name Phylax; GPL-3.0-or-later (ADR 0001); GitHub hosting (`stratosp/phylax`);
+Decided: name Phylax; GPL-3.0-or-later (ADR 0001); GitHub hosting (`stratosp/phylax-monitor`);
 refocus on persistence monitoring (ADR 0002); blocking with BPF-LSM and the `phylax-bpf`
 `unsafe` exception (ADR 0003); the remaining product decisions in section 1a (ADR 0004);
 AUR scriptlets, failure mode and brokers from the threat model (ADR 0005). Detection-feed

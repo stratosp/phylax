@@ -20,8 +20,7 @@ Unchanged, because none of them is shared with the other project: the daemons `p
 paths under `/etc/phylax`, `/var/lib/phylax`, `/usr/lib/phylax` and `/usr/share/phylax`.
 "Phylax" remains the short name in text.
 
-## Open
+## Repository
 
-- **Repository.** When `stratosp/phylax` is renamed to `stratosp/phylax-monitor`, update the
-  URLs in `dist/PKGBUILD`, `Cargo.toml`, the unit files and the documentation. GitHub
-  redirects the old ones until a new repository takes the old name.
+The owner renamed it to `stratosp/phylax-monitor` (December 2026), and the URLs follow.
+GitHub redirects the old address until a new repository takes the old name.

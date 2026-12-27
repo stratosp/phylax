@@ -9,7 +9,7 @@ pkgver=0.0.1.r0.g0000000
 pkgrel=1
 pkgdesc='Persistence monitor and security posture checks for Arch Linux and CachyOS'
 arch=('x86_64' 'aarch64')
-url='https://github.com/stratosp/phylax'
+url='https://github.com/stratosp/phylax-monitor'
 license=('GPL-3.0-or-later')
 depends=('polkit' 'dbus' 'gcc-libs' 'glibc' 'systemd')
 # bpf-linker and rust-src build the kernel-side BPF object (crates/phylax-bpf/README.md).
@@ -17,7 +17,7 @@ makedepends=('bpf-linker' 'cargo' 'git' 'rust-src')
 provides=("${pkgname%-git}")
 conflicts=("${pkgname%-git}")
 backup=('etc/phylax/phylax.toml')
-source=("$_repo::git+https://github.com/stratosp/phylax.git")
+source=("$_repo::git+https://github.com/stratosp/phylax-monitor.git")
 b2sums=('SKIP')
 # makepkg's LTO flags make the bundled SQLite objects unreadable to Rust's linker.
 # Cargo strips the Rust binaries itself (profile.release.strip); makepkg's strip would also

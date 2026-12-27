@@ -8,7 +8,7 @@
 -->
 <policyconfig>
   <vendor>Phylax</vendor>
-  <vendor_url>https://github.com/stratosp/phylax</vendor_url>
+  <vendor_url>https://github.com/stratosp/phylax-monitor</vendor_url>
 
   <action id="io.github.stratosp.phylax.allow-home">
     <description>Allow a change to your own startup files</description>

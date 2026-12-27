@@ -1,7 +1,7 @@
 # Phylax core daemon. Hardening follows docs/ARCHITECTURE.md section 5 and ADR 0006.
 [Unit]
 Description=Phylax security daemon (read-only watcher)
-Documentation=https://github.com/stratosp/phylax
+Documentation=https://github.com/stratosp/phylax-monitor
 After=dbus.service
 Requires=dbus.socket
 

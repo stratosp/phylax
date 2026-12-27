@@ -8,7 +8,7 @@ Time needed: about 20 minutes, plus a few minutes of idle time before step 6.
 ## 1. Build and install
 
 ```sh
-git clone https://github.com/stratosp/phylax.git /tmp/phylax-build
+git clone https://github.com/stratosp/phylax-monitor.git /tmp/phylax-build
 cd /tmp/phylax-build/dist
 makepkg -si
 ```
