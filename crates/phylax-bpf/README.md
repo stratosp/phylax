@@ -48,6 +48,11 @@ The list of fields is `FIELDS` in `bins/phylaxd/src/bpf/offsets.rs`; a unit test
 and the `OFF_*` globals in `src/offsets.rs` disagree. **To read a new kernel field**, add a
 entry to the `globals!` list in `src/offsets.rs` and a row in `FIELDS`, nothing else.
 
+The btrfs fields are listed apart (`BTRFS_FIELDS`): where btrfs is a module they are in
+`/sys/kernel/btf/btrfs`, and they stay zero on a kernel without btrfs. They give each
+subvolume's device, because subvolumes share `s_dev` and repeat inode numbers (ADR 0007,
+#129 addendum).
+
 ## Process-chain trust
 
 `src/trust.rs` keeps one record per task in the `TASKS` map: `task_alloc` copies the parent's,
@@ -92,7 +97,9 @@ them against a fixture tree: each hook refuses an untrusted writer, a write outs
 set is untouched, an allow rule lets exactly the approved write through, and the trust rules
 hold for real child processes (copied, deleted and scripted programs, a tainted target). They **skip** unless
 the object is built, the kernel has BTF, `bpf` is in `/sys/kernel/security/lsm`, and the test
-runs as root. `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure; `PHYLAX_TEST_DIR` chooses where
+runs as root. `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure. The btrfs tests also need the fixture
+tree on btrfs and the `btrfs` command; `PHYLAX_REQUIRE_BTRFS=1` turns their skip into a failure.
+ `PHYLAX_TEST_DIR` chooses where
 the fixture tree is made (it must be a real filesystem, not the sandbox's overlay). To run them:
 
 ```sh

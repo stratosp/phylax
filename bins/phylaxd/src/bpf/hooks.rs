@@ -25,7 +25,7 @@ use phylax_bpf_abi::{
 
 use super::args;
 use super::btf::{Btf, BtfError};
-use super::offsets::{FIELDS, ResolveError, resolve};
+use super::offsets::{BTRFS_FIELDS, FIELDS, ResolveError, resolve};
 use super::refresh::{Identity, judge_again};
 
 /// Why the programs could not be loaded or attached. Messages name paths, fields and kernel
@@ -70,6 +70,9 @@ pub struct Hooks {
     pub attached: Vec<&'static str>,
     /// Optional hooks the kernel does not have, with the reason.
     pub skipped: Vec<(&'static str, String)>,
+    /// Whether btrfs subvolumes can be told apart: false only if the kernel showed no btrfs
+    /// type information when the programs were loaded.
+    pub btrfs: bool,
     config: Array<MapData, u32>,
     watch: HashMap<MapData, [u8; WatchKey::SIZE], [u8; WatchVal::SIZE]>,
     watch_devs: HashMap<MapData, u32, u8>,
@@ -83,6 +86,27 @@ pub struct Hooks {
     counters: PerCpuArray<MapData, u64>,
 }
 
+/// The btrfs offsets, from the kernel's own BTF if btrfs is built in, or else from the BTF of
+/// the loaded module at `module`. `None` if there is neither.
+fn btrfs_offsets(
+    kernel: &Btf,
+    module: &Path,
+) -> Result<Option<Vec<(&'static str, u32)>>, LoadError> {
+    let offsets = match kernel.member_offset("btrfs_root", "anon_dev") {
+        Err(BtfError::NoStruct(_)) => {
+            let data = match std::fs::read(module) {
+                Ok(data) => data,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(LoadError::Read(e)),
+            };
+            let both = kernel.with_module(data).map_err(LoadError::Btf)?;
+            resolve(&both, BTRFS_FIELDS)
+        }
+        _ => resolve(kernel, BTRFS_FIELDS),
+    };
+    offsets.map(Some).map_err(LoadError::Offset)
+}
+
 /// Loads `object`, resolving offsets from the BTF at `kernel_btf`. Nothing is attached yet:
 /// fill the maps first, then call [`Hooks::attach`], so that no decision is made on a half
 /// filled trusted set (ADR 0007 section 7).
@@ -93,7 +117,10 @@ pub struct Hooks {
 pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let btf =
         Btf::parse(std::fs::read(kernel_btf).map_err(LoadError::Read)?).map_err(LoadError::Btf)?;
-    let offsets = resolve(&btf, FIELDS).map_err(LoadError::Offset)?;
+    let mut offsets = resolve(&btf, FIELDS).map_err(LoadError::Offset)?;
+    let btrfs = btrfs_offsets(&btf, &kernel_btf.with_file_name("btrfs"))?;
+    let has_btrfs = btrfs.is_some();
+    offsets.extend(btrfs.into_iter().flatten());
     // Which program fits each hook's arguments on this kernel, decided while the BTF is here.
     let programs: Vec<(&'static str, bool, Result<String, String>)> = hook::ALL
         .iter()
@@ -155,6 +182,7 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
         pending,
         attached: Vec::new(),
         skipped,
+        btrfs: has_btrfs,
         config,
         watch,
         watch_devs,
@@ -208,17 +236,24 @@ impl Hooks {
         self.config.set(CFG_MODE, &mode, 0).map_err(|e| aya_err(&e))
     }
 
-    /// Watches the file or directory with this identity (`dev` in the kernel's encoding, see
-    /// `phylax_bpf_abi::kernel_dev`).
+    /// Turns judging on for the file system with this `s_dev`. Without it nothing watched on
+    /// that file system is looked at.
+    ///
+    /// # Errors
+    /// [`LoadError::Aya`] if the map cannot be written.
+    pub fn watch_filesystem(&mut self, fs: u32) -> Result<(), LoadError> {
+        self.watch_devs
+            .insert(&fs, &1u8, 0)
+            .map_err(|e| aya_err(&e))
+    }
+
+    /// Watches the file or directory with this identity (`dev` as [`super::devs::Device::id`]).
     ///
     /// # Errors
     /// [`LoadError::Aya`] if a map cannot be written.
     pub fn watch(&mut self, dev: u32, ino: u64, val: WatchVal) -> Result<(), LoadError> {
         self.watch
             .insert(&WatchKey::new(dev, ino).to_bytes(), &val.to_bytes(), 0)
-            .map_err(|e| aya_err(&e))?;
-        self.watch_devs
-            .insert(&dev, &1u8, 0)
             .map_err(|e| aya_err(&e))
     }
 
@@ -239,7 +274,7 @@ impl Hooks {
             .map_err(|e| aya_err(&e))
     }
 
-    /// Stops watching an identity that is no longer there. The device stays in the quick
+    /// Stops watching an identity that is no longer there. The file system stays in the quick
     /// filter, which only costs a lookup.
     ///
     /// # Errors
@@ -458,10 +493,11 @@ mod tests {
     //! LSM and a built object (`crates/phylax-bpf/build.sh`). Without those they skip, unless
     //! `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure. They deliberately read the host's
     //! `/sys` and use a temporary directory as the watched tree (AGENTS.md rule 7 exception).
+    use super::super::devs::{Device, Mounts};
     use super::*;
     use phylax_bpf_abi::{
-        FileId, UNLIMITED_USES, culprit_kind, exec_flag, kernel_dev, kind, mode, task_flag, tier,
-        trust, verdict,
+        FileId, UNLIMITED_USES, culprit_kind, exec_flag, kind, mode, task_flag, tier, trust,
+        verdict,
     };
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -539,16 +575,18 @@ mod tests {
         }
     }
 
-    /// The identity the kernel programs see: the mount's `s_dev` (not `stat`'s device, which
-    /// differs on btrfs subvolumes) and the inode number.
-    fn ident(path: &Path) -> (u32, u64) {
+    /// The device the daemon works out for a path: what the kernel programs see.
+    fn device(path: &Path) -> Device {
         let m = fs::metadata(path).expect("fixture path exists");
         let canonical = fs::canonicalize(path).expect("fixture path resolves");
-        let dev = super::super::devs::Mounts::read(Path::new("/proc"))
-            .ok()
-            .and_then(|mounts| mounts.kernel_dev(&canonical))
-            .unwrap_or_else(|| kernel_dev(m.dev()));
-        (dev, m.ino())
+        Mounts::read(Path::new("/proc"))
+            .expect("the mount table is readable")
+            .device(&canonical, m.dev())
+            .expect("the path is on a mount")
+    }
+
+    fn ident(path: &Path) -> (u32, u64) {
+        (device(path).id, fs::metadata(path).unwrap().ino())
     }
 
     fn val(id: u32, kind: u8) -> WatchVal {
@@ -585,6 +623,7 @@ mod tests {
             hooks
                 .attach()
                 .unwrap_or_else(|e| panic!("attach failed:\n{e}"));
+            hooks.watch_filesystem(device(&root).fs).unwrap();
             let (d, i) = ident(&root.join("w"));
             hooks.watch(d, i, val(W_DIR, kind::DIR)).unwrap();
             let (d, i) = ident(&root.join("f/watched"));
@@ -597,6 +636,11 @@ mod tests {
             hooks.set_mode(mode::ENFORCE).unwrap();
             hooks.drain_events();
             Self { hooks, root }
+        }
+
+        fn watch_path(&mut self, path: &Path, val: WatchVal) {
+            let (d, i) = ident(path);
+            self.hooks.watch(d, i, val).unwrap();
         }
 
         fn p(&self, rel: &str) -> PathBuf {
@@ -1009,6 +1053,105 @@ mod tests {
             .status()
             .unwrap()
             .success()
+    }
+
+    /// Two btrfs subvolumes in the fixture tree, holding the same names in the same order so
+    /// that their inode numbers collide. `None` if the tree is not on btrfs.
+    fn twins(f: &Fixture, names: &[&str]) -> Option<(PathBuf, PathBuf)> {
+        let made = ["one", "two"].map(|n| {
+            Command::new("btrfs")
+                .args(["subvolume", "create"])
+                .arg(f.p(n))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+        if made != [true, true] {
+            assert!(
+                std::env::var_os("PHYLAX_REQUIRE_BTRFS").is_none(),
+                "PHYLAX_REQUIRE_BTRFS is set but no subvolume could be made"
+            );
+            eprintln!("skipping: the test directory is not on btrfs");
+            return None;
+        }
+        for name in names {
+            for top in ["one", "two"] {
+                fs::write(f.p(top).join(name), b"inert").unwrap();
+            }
+        }
+        let (one, two) = (f.p("one"), f.p("two"));
+        for name in names {
+            let ino = |d: &Path| fs::metadata(d.join(name)).unwrap().ino();
+            assert_eq!(
+                ino(&one),
+                ino(&two),
+                "the numbers must collide for this test"
+            );
+        }
+        Some((one, two))
+    }
+
+    #[test]
+    fn a_file_with_the_same_number_in_another_subvolume_is_not_watched() {
+        // T04: issue #129.
+        with_fixture(|f| {
+            let Some((one, two)) = twins(f, &["target"]) else {
+                return;
+            };
+            f.watch_path(&one.join("target"), val(W_FILE, kind::FILE));
+            fs::write(two.join("target"), b"changed").unwrap();
+            assert_eq!(f.hooks.drain_events().len(), 0);
+            let r = fs::write(one.join("target"), b"changed");
+            f.refused(r, hook::FILE_OPEN);
+        });
+    }
+
+    #[test]
+    fn a_subvolume_inside_a_watched_directory_is_watched() {
+        // T04: a new subvolume must not be a way around the watched set.
+        with_fixture(|f| {
+            let Some((one, _)) = twins(f, &[]) else {
+                return;
+            };
+            fs::create_dir(one.join("dir")).unwrap();
+            assert!(succeeded(
+                Command::new("btrfs")
+                    .args(["subvolume", "create"])
+                    .arg(one.join("dir/nested"))
+            ));
+            f.watch_path(&one.join("dir"), val(W_DIR, kind::DIR));
+            let r = fs::write(one.join("dir/nested/new"), b"x");
+            f.refused(r, hook::INODE_CREATE);
+        });
+    }
+
+    #[test]
+    fn a_program_with_the_same_number_in_another_subvolume_is_not_trusted() {
+        // T02: trust must not carry over to another file.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            let Some((one, two)) = twins(f, &[]) else {
+                return;
+            };
+            f.trust_self();
+            let (listed, other) = (one.join("cp"), two.join("cp"));
+            fs::copy(&cp, &listed).unwrap();
+            fs::copy(&cp, &other).unwrap();
+            assert_eq!(
+                fs::metadata(&listed).unwrap().ino(),
+                fs::metadata(&other).unwrap().ino()
+            );
+            f.trust(&listed, 0);
+            assert!(succeeded(
+                Command::new(&listed).arg(f.p("u/free")).arg(f.p("w/a"))
+            ));
+            assert!(!succeeded(
+                Command::new(&other).arg(f.p("u/free")).arg(f.p("w/b"))
+            ));
+            let e = f.first_refusal();
+            assert_blames(&e, &other, culprit_kind::EXECUTABLE);
+        });
     }
 
     fn assert_blames(event: &Event, culprit: &Path, kind: u8) {

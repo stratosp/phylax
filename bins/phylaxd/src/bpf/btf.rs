@@ -199,6 +199,51 @@ impl Btf {
         Ok(btf)
     }
 
+    /// This BTF followed by a module's (`/sys/kernel/btf/<module>`). A module's BTF holds only
+    /// its own types; its type ids and string offsets carry on from the kernel's, so putting
+    /// the two sections end to end gives one ordinary BTF.
+    ///
+    /// # Errors
+    /// [`BtfError::Malformed`] if the module's BTF is invalid.
+    pub fn with_module(&self, module: Vec<u8>) -> Result<Self, BtfError> {
+        let module = Self::parse(module)?;
+        let types = [self.types()?, module.types()?].concat();
+        let strings = [self.strings(), module.strings()].concat();
+        let len = |bytes: &[u8]| {
+            u32::try_from(bytes.len()).map_err(|_| BtfError::Malformed("sections are too large"))
+        };
+        // magic, version and flags, then: header length, types at 0, strings after them.
+        let mut data = MAGIC.to_le_bytes().to_vec();
+        data.extend([1, 0]);
+        for field in [24, 0, len(&types)?, len(&types)?, len(&strings)?] {
+            data.extend(u32::to_le_bytes(field));
+        }
+        data.extend(types);
+        data.extend(strings);
+        Self::parse(data)
+    }
+
+    /// The type section.
+    fn types(&self) -> Result<&[u8], BtfError> {
+        // The header said where it is; `parse` checked that the records fill it exactly.
+        let len = match self.index.last() {
+            None => 0,
+            Some(&last) => {
+                let rec = self.record_at(last as usize)?;
+                rec.extra - self.type_start
+                    + extra_len(&rec).ok_or(BtfError::Malformed("unknown type kind"))?
+            }
+        };
+        self.data
+            .get(self.type_start..self.type_start + len)
+            .ok_or(BtfError::Malformed("type section is cut short"))
+    }
+
+    /// The string section.
+    fn strings(&self) -> &[u8] {
+        &self.data[self.str_start..self.str_start + self.str_len]
+    }
+
     /// Decodes the record at `rel` bytes into the type section.
     fn record_at(&self, rel: usize) -> Result<Record, BtfError> {
         let bad = BtfError::Malformed;

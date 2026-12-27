@@ -17,7 +17,7 @@ use phylax_bpf_abi::{
     ExecKey, FileId, SeedKey, TaskRecord, TaskState, culprit_kind, exec_flag, task_flag, trust,
 };
 
-use crate::kread::{self, file_id, identity, ptr_field, u32_at, u64_at};
+use crate::kread::{self, Identity, file_id, identity, ptr_field, u32_at, u64_at};
 use crate::maps::{EXEC_NAMES, NAME_SCRATCH, SCRATCH, SEED, TASKS, TRUSTED_EXEC};
 use crate::offsets::{self as off, get};
 
@@ -332,7 +332,7 @@ fn read_exe(task: u64, out: &mut Image) -> bool {
 /// Whether the program in `inode` is trusted, and with what flags (ADR 0007 section 2).
 #[inline(never)]
 fn read_inode(inode: u64, out: &mut Image) -> bool {
-    let Some((dev, ino)) = identity(inode) else {
+    let Some(Identity { dev, ino, .. }) = identity(inode) else {
         return false;
     };
     out.id = file_id(inode, dev, ino);

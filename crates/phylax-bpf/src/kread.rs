@@ -6,7 +6,7 @@
 //! decision from partial data.
 
 use aya_ebpf::helpers::bpf_probe_read_kernel_buf;
-use phylax_bpf_abi::FileId;
+use phylax_bpf_abi::{BTRFS_SUPER_MAGIC, FileId};
 
 use crate::offsets::{self as off, get};
 
@@ -43,13 +43,45 @@ pub fn ptr_field(base: u64, offset: &u32) -> Option<u64> {
     u64_at(base.checked_add(get(offset))?)
 }
 
-/// Device and inode number of an inode: the identity a watched path is matched by.
+/// What a file is matched by.
+#[derive(Clone, Copy)]
+pub struct Identity {
+    /// The device in the identity: `s_dev`, or on btrfs the subvolume's device.
+    pub dev: u32,
+    /// The super block's `s_dev`: the file system, whichever subvolume the file is in.
+    pub fs: u32,
+    /// Inode number.
+    pub ino: u64,
+}
+
+/// The identity of an inode. `None` if a read fails, and for a btrfs inode if the loader had
+/// no btrfs type information: `s_dev` alone would confuse one subvolume's files with
+/// another's.
 #[inline(always)]
-pub fn identity(inode: u64) -> Option<(u32, u64)> {
+pub fn identity(inode: u64) -> Option<Identity> {
     let sb = ptr_field(inode, &off::OFF_INODE_I_SB)?;
-    let dev = u32_at(sb.checked_add(get(&off::OFF_SUPER_BLOCK_S_DEV))?)?;
+    let fs = u32_at(sb.checked_add(get(&off::OFF_SUPER_BLOCK_S_DEV))?)?;
     let ino = ptr_field(inode, &off::OFF_INODE_I_INO)?;
-    Some((dev, ino))
+    let dev = if ptr_field(sb, &off::OFF_SUPER_BLOCK_S_MAGIC)? == BTRFS_SUPER_MAGIC {
+        subvolume_dev(inode)?
+    } else {
+        fs
+    };
+    Some(Identity { dev, fs, ino })
+}
+
+/// `container_of(inode, struct btrfs_inode, vfs_inode)->root->anon_dev`: the device `stat`
+/// reports for files of this subvolume.
+#[inline(always)]
+fn subvolume_dev(inode: u64) -> Option<u32> {
+    let anon_dev = get(&off::OFF_BTRFS_ROOT_ANON_DEV);
+    // Zero means the loader found no btrfs types; it is never the member's real offset.
+    if anon_dev == 0 {
+        return None;
+    }
+    let btrfs_inode = inode.checked_sub(get(&off::OFF_BTRFS_INODE_VFS_INODE))?;
+    let root = ptr_field(btrfs_inode, &off::OFF_BTRFS_INODE_ROOT)?;
+    u32_at(root.checked_add(anon_dev)?)
 }
 
 /// The dentry of an open file: `file->f_path.dentry`.
@@ -96,8 +128,8 @@ pub fn current_exe(task: u64) -> FileId {
         .and_then(|mm| ptr_field(mm, &off::OFF_MM_STRUCT_EXE_FILE))
         .and_then(|file| ptr_field(file, &off::OFF_FILE_F_INODE));
     let Some(inode) = exe else { return FileId::default() };
-    let Some((dev, ino)) = identity(inode) else { return FileId::default() };
-    file_id(inode, dev, ino)
+    let Some(id) = identity(inode) else { return FileId::default() };
+    file_id(inode, id.dev, id.ino)
 }
 
 /// Is the open file at `fd[0]` of `task` a terminal (a character device with a tty major

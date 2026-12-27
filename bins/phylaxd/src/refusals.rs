@@ -215,7 +215,8 @@ pub fn path_from_proc(roots: &Roots, tgid: u32, dev: u32, ino: u64) -> Option<St
             let arg = std::str::from_utf8(arg).ok()?;
             let on_disk = roots.root.join(arg.strip_prefix('/')?);
             let meta = fs::metadata(&on_disk).ok()?;
-            (meta.ino() == ino && mounts.kernel_dev(&on_disk) == Some(dev)).then(|| arg.to_owned())
+            let found = mounts.device(&on_disk, meta.dev()).map(|d| d.id);
+            (meta.ino() == ino && found == Some(dev)).then(|| arg.to_owned())
         });
         if found.is_some() {
             return found;

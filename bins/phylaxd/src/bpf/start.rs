@@ -72,6 +72,17 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protecti
     let object = check(roots)?;
     let hooks = load(&object, &roots.sys.join("kernel/btf/vmlinux"))
         .map_err(|e| format!("the kernel programs did not load: {e}"))?;
+    if !hooks.btrfs
+        && Mounts::read(&roots.proc)
+            .map_err(|e| format!("cannot read the mount table: {e}"))?
+            .has_btrfs()
+    {
+        return Err(
+            "the kernel gives no type information for btrfs, so files in different \
+                    subvolumes cannot be told apart"
+                .into(),
+        );
+    }
     let mut protection = Protection {
         hooks,
         roots: roots.clone(),
@@ -148,6 +159,9 @@ impl Protection {
             let _ = self.hooks.unwatch_missing(dev, ino, &name);
         }
         let failed = |e| format!("cannot fill the watch map: {e}");
+        for fs in &plan.filesystems {
+            self.hooks.watch_filesystem(*fs).map_err(failed)?;
+        }
         for ((dev, ino), val) in &plan.watch {
             if self.plan.watch.get(&(*dev, *ino)) != Some(val) {
                 self.hooks.watch(*dev, *ino, *val).map_err(failed)?;
@@ -219,7 +233,7 @@ impl Protection {
                         .root
                         .join(program.strip_prefix("/").unwrap_or(&program));
                     let meta = fs::metadata(&on_disk).ok()?;
-                    let dev = mounts.kernel_dev(&on_disk)?;
+                    let dev = mounts.device(&on_disk, meta.dev())?.id;
                     now_verified.insert((
                         dev,
                         meta.ino(),

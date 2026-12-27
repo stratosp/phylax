@@ -39,6 +39,11 @@ pub const CFG_PACMAN: u32 = 1;
 /// Number of entries in the `CONFIG` array.
 pub const CFG_LEN: u32 = 4;
 
+/// `super_block.s_magic` of btrfs. On btrfs the device in a file's identity is its
+/// subvolume's (`btrfs_root.anon_dev`, what `stat` reports), not `s_dev`: every subvolume of a
+/// file system has the same `s_dev` and numbers its inodes itself.
+pub const BTRFS_SUPER_MAGIC: u64 = 0x9123_683e;
+
 /// What `-EPERM` is, for the return value of a refusing hook.
 pub const EPERM: i32 = 1;
 
@@ -289,10 +294,14 @@ pub const SINGLE_USE: i32 = 1;
 pub const UNLIMITED_USES: i32 = i32::MAX;
 
 /// Identity of a watched file or directory: the device and inode number. Key of `WATCH`.
+///
+/// Every `dev` in an identity (here, [`MissingKey`], [`FileId`], [`ExecKey`]) is
+/// `super_block.s_dev`, except on btrfs, where it is the subvolume's device
+/// (see [`BTRFS_SUPER_MAGIC`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct WatchKey {
-    /// `super_block.s_dev`.
+    /// Device of the identity (see [`WatchKey`]).
     pub dev: u32,
     /// Always zero.
     pub pad: u32,
@@ -336,7 +345,7 @@ pub struct MissingKey {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct FileId {
-    /// `super_block.s_dev`.
+    /// Device of the identity (see [`WatchKey`]).
     pub dev: u32,
     /// `inode.i_generation`.
     pub generation: u32,
@@ -478,12 +487,12 @@ pub struct Event {
 }
 
 /// Converts the `st_dev` that `stat(2)` reports into the kernel's own `dev_t` encoding, which
-/// is what `super_block.s_dev` (and so every [`WatchKey::dev`]) holds. The two differ: the
-/// kernel packs 12 bits of major and 20 of minor, `stat` uses glibc's wider format.
+/// the identities use. The two differ: the kernel packs 12 bits of major and 20 of minor,
+/// `stat` uses glibc's wider format.
 ///
-/// It is only the right device where `stat` reports the super block's device. On btrfs
-/// subvolumes it does not (it reports the subvolume's own device); there the device must come
-/// from the mount's entry in `/proc/self/mountinfo` (`phylaxd`'s `bpf::devs`).
+/// On btrfs this is the identity's device as it stands. Elsewhere the device comes from the
+/// mount's entry in `/proc/self/mountinfo` (`phylaxd`'s `bpf::devs`), which is `s_dev` even
+/// where `stat` reports something else.
 #[must_use]
 #[allow(
     clippy::cast_possible_truncation,

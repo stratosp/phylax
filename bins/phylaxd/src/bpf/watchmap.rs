@@ -14,7 +14,7 @@
 //! A pattern such as `/etc/cron*` covers the names that match now. A new matching name cannot
 //! be expressed as a map key: those are listed in [`Plan::uncovered`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -39,6 +39,8 @@ pub struct Plan {
     pub paths: BTreeMap<(u32, u64), String>,
     /// By directory and missing name, as `(dev, ino, name)`.
     pub missing: BTreeMap<(u32, u64, Vec<u8>), WatchVal>,
+    /// The `s_dev` of every file system with something in `watch`.
+    pub filesystems: BTreeSet<u32>,
     /// Watched paths the kernel does not fully cover, with why. For the log; inotify still
     /// sees them.
     pub uncovered: Vec<(String, &'static str)>,
@@ -59,10 +61,11 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn key(&self, on_disk: &Path) -> Option<(u32, u64)> {
+    fn key(&mut self, on_disk: &Path) -> Option<(u32, u64)> {
         let meta = fs::symlink_metadata(on_disk).ok()?;
-        let dev = self.mounts.kernel_dev(on_disk)?;
-        let key = WatchKey::new(dev, meta.ino());
+        let device = self.mounts.device(on_disk, meta.dev())?;
+        self.plan.filesystems.insert(device.fs);
+        let key = WatchKey::new(device.id, meta.ino());
         Some((key.dev, key.ino))
     }
 
@@ -293,7 +296,7 @@ mod tests {
                 real: self.0.join("home/alice"),
             };
             let watched = WatchedPaths::from_homes(&[home], &Watch::default());
-            let mounts = Mounts::parse(&format!("1 0 0:{DEV} / / rw - btrfs x rw\n"));
+            let mounts = Mounts::parse(&format!("1 0 0:{DEV} / / rw - ext4 x rw\n"));
             plan(&Roots::under(&self.0), &watched, &mounts)
         }
 

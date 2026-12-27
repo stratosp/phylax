@@ -307,7 +307,7 @@ fn an_old_program_is_named_from_a_command_line_only_if_it_is_that_very_file() {
     fs::create_dir_all(t.base.join("proc/self")).unwrap();
     fs::write(
         t.base.join("proc/self/mountinfo"),
-        "1 0 0:35 / / rw - btrfs x rw\n",
+        "1 0 0:35 / / rw - ext4 x rw\n",
     )
     .unwrap();
     proc(500, b"/tmp/innocent\0--flag\0", 400);
