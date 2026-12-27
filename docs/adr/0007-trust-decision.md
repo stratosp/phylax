@@ -405,3 +405,23 @@ is never computed twice", with these limits:
 - The walk is stricter than the exec rule for interpreters: a shell-script service started in
   that time stays untrusted until it is restarted.
 
+
+## Addendum (27 December 2026): btrfs subvolumes (#129)
+
+Item 8 above made `s_dev` the device in every identity. That is wrong on btrfs: the subvolumes
+of one file system share `s_dev` but number their inodes themselves, so `(s_dev, inode)` names
+several files. On the owner's machine `/var/log/wtmp` and `~/.config/autostart` were both inode
+262, and a login record was reported as a write to the autostart folder. In enforce mode that
+write would have been refused, and a root-owned file could have shared a trusted program's key.
+
+1. **On btrfs the device in an identity is the subvolume's own** (`btrfs_root.anon_dev`), which
+   is what `stat` reports. Elsewhere it stays `s_dev`. This covers every map keyed by an
+   identity: `WATCH`, `MISSING`, `TRUSTED_EXEC`, `EXEC_NAMES`, `RECENT` and `ALLOW`.
+2. **The quick filter (`WATCH_DEVS`) stays on `s_dev`**, so a subvolume created inside a watched
+   folder is looked at, and the climb reads the device of each parent.
+3. **The offsets come from the kernel's BTF**, or from `/sys/kernel/btf/btrfs` where btrfs is a
+   module. The same untrusted-input rules apply to it (T22). If something is mounted from btrfs
+   and neither has them, the programs are not loaded and protection is `fallback`.
+4. **Not covered:** on a kernel where btrfs is a module that was not loaded when `phylaxd`
+   started, a btrfs file system mounted later is not judged by the kernel programs until
+   `phylaxd` restarts. Such a system has no btrfs root or home.

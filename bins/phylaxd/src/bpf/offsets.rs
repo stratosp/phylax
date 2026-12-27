@@ -102,6 +102,11 @@ pub const FIELDS: &[KernelField] = &[
         member: "s_dev",
     },
     KernelField {
+        global: "OFF_SUPER_BLOCK_S_MAGIC",
+        strukt: "super_block",
+        member: "s_magic",
+    },
+    KernelField {
         global: "OFF_TASK_STRUCT_MM",
         strukt: "task_struct",
         member: "mm",
@@ -188,6 +193,26 @@ pub const FIELDS: &[KernelField] = &[
     },
 ];
 
+/// The btrfs fields that give a subvolume's device. They are in the `btrfs` module's BTF where
+/// btrfs is a module, and are left at zero where the kernel has no btrfs at all.
+pub const BTRFS_FIELDS: &[KernelField] = &[
+    KernelField {
+        global: "OFF_BTRFS_INODE_VFS_INODE",
+        strukt: "btrfs_inode",
+        member: "vfs_inode",
+    },
+    KernelField {
+        global: "OFF_BTRFS_INODE_ROOT",
+        strukt: "btrfs_inode",
+        member: "root",
+    },
+    KernelField {
+        global: "OFF_BTRFS_ROOT_ANON_DEV",
+        strukt: "btrfs_root",
+        member: "anon_dev",
+    },
+];
+
 /// A field that could not be resolved, with the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolveError {
@@ -247,13 +272,18 @@ mod tests {
 
     #[test]
     fn the_table_names_exactly_the_globals_the_kernel_side_declares() {
-        let listed: BTreeSet<String> = FIELDS.iter().map(|f| f.global.to_owned()).collect();
+        let listed: BTreeSet<String> = FIELDS
+            .iter()
+            .chain(BTRFS_FIELDS)
+            .map(|f| f.global.to_owned())
+            .collect();
         assert_eq!(listed, declared_globals());
     }
 
     #[test]
     fn globals_are_listed_once() {
-        let names: BTreeSet<_> = FIELDS.iter().map(|f| f.global).collect();
-        assert_eq!(names.len(), FIELDS.len());
+        let all = || FIELDS.iter().chain(BTRFS_FIELDS);
+        let names: BTreeSet<_> = all().map(|f| f.global).collect();
+        assert_eq!(names.len(), all().count());
     }
 }

@@ -18,7 +18,7 @@ pub static CONFIG: Array<u32> = Array::with_max_entries(CFG_LEN, 0);
 #[map]
 pub static WATCH: HashMap<WatchKey, WatchVal> = HashMap::with_max_entries(8192, 0);
 
-/// Devices that hold anything in `WATCH`: a cheap first test so operations on other file
+/// File systems (`s_dev`, the same for every btrfs subvolume) that hold anything in `WATCH`: a cheap first test so operations on other file
 /// systems (tmpfs, proc, other disks) cost one lookup.
 #[map]
 pub static WATCH_DEVS: HashMap<u32, u8> = HashMap::with_max_entries(64, 0);
