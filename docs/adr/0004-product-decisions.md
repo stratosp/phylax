@@ -34,7 +34,7 @@ section 1a.
 9b. **Detection feed (new milestone M3b):** a GitHub Actions pipeline builds one tested,
    Linux-filtered, signed bundle daily from YARA Forge, abuse.ch exports and selected ClamAV
    third-party signatures. Clients load it only during scans.
-10. **Distribution:** AUR (`phylax`, `phylax-bin`) first, then a proposal to the CachyOS
+10. **Distribution:** AUR (`phylax-monitor`, `phylax-monitor-bin`; renamed by ADR 0009) first, then a proposal to the CachyOS
    repositories, with Arch `extra` as the long-term aim. Releases are signed, built by CI and
    reproducible where possible.
 
