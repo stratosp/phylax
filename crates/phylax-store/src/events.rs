@@ -217,6 +217,20 @@ impl Store {
         )? == 1)
     }
 
+    /// Replaces what an event says, if it is still in the state `e` gives it: how repeats are
+    /// added to an event, whether it waits for a decision or only records. Returns whether
+    /// there was such an event.
+    ///
+    /// # Errors
+    /// An SQLite error if the update fails.
+    pub fn update_event_in_state(&self, id: i64, e: &NewEvent) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE event SET ts = ?2, summary = ?3, detail_json = ?4 \
+             WHERE id = ?1 AND state = ?5",
+            params![id, to_sql_time(e.ts), e.summary, e.detail_json, e.state],
+        )? == 1)
+    }
+
     /// Moves an unresolved event to `state`. Returns whether it did: an unknown event, or
     /// one already resolved, is left alone, and nothing goes back to `new`.
     ///

@@ -394,6 +394,46 @@ pub struct RecentKey {
     pub pad: u32,
 }
 
+/// Value of `RECENT`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct RecentVal {
+    /// When an event was last sent, `CLOCK_MONOTONIC` nanoseconds.
+    pub last_ns: u64,
+    /// How often the decision was reached for this key, sent or not.
+    pub attempts: u64,
+}
+
+impl RecentVal {
+    /// Size of the byte image.
+    pub const SIZE: usize = 16;
+
+    /// Reads a value back from its byte image.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; Self::SIZE]) -> Self {
+        Self {
+            last_ns: u64::from_le_bytes(take(&bytes, 0)),
+            attempts: u64::from_le_bytes(take(&bytes, 8)),
+        }
+    }
+}
+
+impl RecentKey {
+    /// The byte image the kernel reads and writes.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; size_of::<Self>()] {
+        let mut out = [0; size_of::<Self>()];
+        put(&mut out, 0, self.dev.to_le_bytes());
+        put(&mut out, 4, self.watch_id.to_le_bytes());
+        put(&mut out, 8, self.ino.to_le_bytes());
+        put(&mut out, 16, self.hook.to_le_bytes());
+        out
+    }
+}
+
+/// Bytes of a program's path kept in `EXEC_NAMES`, including the closing NUL.
+pub const EXEC_NAME_BYTES: usize = 256;
+
 /// One refusal, allowed-by-rule or audit record in the ring buffer. It names identities and
 /// one file name; never file contents (T18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,8 +468,11 @@ pub struct Event {
     pub name_len: u8,
     /// [`culprit_kind`] of `culprit`.
     pub culprit_kind: u8,
+    /// How many directories lie between the watched one that matched and the target; zero
+    /// for the target itself or a direct child.
+    pub depth: u8,
     /// Always zero.
-    pub pad1: [u8; 6],
+    pub pad1: [u8; 5],
     /// The first [`NAME_MAX_BYTES`] bytes of the file name, NUL padded.
     pub name: [u8; 64],
 }
@@ -744,7 +787,8 @@ impl Event {
             culprit: FileId::from_bytes(take(bytes, 40)),
             name_len: bytes[80],
             culprit_kind: bytes[81],
-            pad1: [0; 6],
+            depth: bytes[82],
+            pad1: [0; 5],
             name: take(bytes, 88),
         })
     }
@@ -770,6 +814,7 @@ mod tests {
         assert_eq!(size_of::<AllowKey>(), AllowKey::SIZE);
         assert_eq!(size_of::<AllowVal>(), AllowVal::SIZE);
         assert_eq!(size_of::<RecentKey>(), 24);
+        assert_eq!(size_of::<RecentVal>(), RecentVal::SIZE);
         assert_eq!(size_of::<Event>(), Event::SIZE);
         assert_eq!(size_of::<ExecVal>(), ExecVal::SIZE);
         assert_eq!(size_of::<SeedKey>(), SeedKey::SIZE);
@@ -832,6 +877,8 @@ mod tests {
             (8, 4)
         );
         assert_eq!(offset_of!(Event, culprit_kind), 81);
+        assert_eq!(offset_of!(Event, depth), 82);
+        assert_eq!(offset_of!(RecentVal, attempts), 8);
         assert_eq!(
             (offset_of!(RecentKey, watch_id), offset_of!(RecentKey, ino)),
             (4, 8)

@@ -12,14 +12,15 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use aya::maps::{Array, HashMap, MapData, PerCpuArray, RingBuf};
 use aya::programs::Lsm;
 use aya::{Btf as AyaBtf, Ebpf, EbpfLoader};
 use phylax_bpf_abi::{
-    AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, Event, ExecKey, ExecVal, MissingKey, SeedKey,
-    TaskRecord, TaskState, WatchKey, WatchVal, hook, name_hash,
+    AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, EXEC_NAME_BYTES, Event, ExecKey, ExecVal, MissingKey,
+    RecentKey, RecentVal, SeedKey, TaskRecord, TaskState, WatchKey, WatchVal, hook, name_hash,
 };
 
 use super::args;
@@ -77,7 +78,8 @@ pub struct Hooks {
     tasks: HashMap<MapData, u64, [u8; TaskRecord::SIZE]>,
     trusted_exec: HashMap<MapData, [u8; ExecKey::SIZE], [u8; ExecVal::SIZE]>,
     seed: HashMap<MapData, [u8; SeedKey::SIZE], [u8; TaskState::SIZE]>,
-    events: RingBuf<MapData>,
+    /// What the programs report; `None` once handed to the recorder.
+    records: Option<Records>,
     counters: PerCpuArray<MapData, u64>,
 }
 
@@ -142,7 +144,11 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
     let tasks = HashMap::try_from(take("TASKS")?).map_err(|e| aya_err(&e))?;
     let trusted_exec = HashMap::try_from(take("TRUSTED_EXEC")?).map_err(|e| aya_err(&e))?;
     let seed = HashMap::try_from(take("SEED")?).map_err(|e| aya_err(&e))?;
-    let events = RingBuf::try_from(take("EVENTS")?).map_err(|e| aya_err(&e))?;
+    let records = Records {
+        ring: RingBuf::try_from(take("EVENTS")?).map_err(|e| aya_err(&e))?,
+        names: HashMap::try_from(take("EXEC_NAMES")?).map_err(|e| aya_err(&e))?,
+        recent: HashMap::try_from(take("RECENT")?).map_err(|e| aya_err(&e))?,
+    };
     let counters = PerCpuArray::try_from(take("COUNTERS")?).map_err(|e| aya_err(&e))?;
     Ok(Hooks {
         ebpf,
@@ -157,7 +163,7 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
         tasks,
         trusted_exec,
         seed,
-        events,
+        records: Some(records),
         counters,
     })
 }
@@ -377,15 +383,15 @@ impl Hooks {
         Ok(dropped.len())
     }
 
-    /// Every event waiting in the ring buffer, oldest first.
+    /// Hands over what the programs report, so it can be read while the maps are steered.
+    pub fn take_records(&mut self) -> Option<Records> {
+        self.records.take()
+    }
+
+    /// Every event waiting in the ring buffer, oldest first; none once
+    /// [`Hooks::take_records`] has been called.
     pub fn drain_events(&mut self) -> Vec<Event> {
-        let mut out = Vec::new();
-        while let Some(item) = self.events.next() {
-            if let Some(event) = Event::from_bytes(&item) {
-                out.push(event);
-            }
-        }
-        out
+        self.records.as_mut().map_or_else(Vec::new, Records::drain)
     }
 
     /// A counter slot (`COUNT_*` in the kernel crate: 0 dropped events, 1 rate-limited events,
@@ -396,6 +402,46 @@ impl Hooks {
     pub fn counter(&self, slot: u32) -> Result<u64, LoadError> {
         let per_cpu = self.counters.get(&slot, 0).map_err(|e| aya_err(&e))?;
         Ok(per_cpu.iter().sum())
+    }
+}
+
+/// What the programs report: the events, and the maps that say more about them.
+pub struct Records {
+    ring: RingBuf<MapData>,
+    names: HashMap<MapData, [u8; ExecKey::SIZE], [u8; EXEC_NAME_BYTES]>,
+    recent: HashMap<MapData, [u8; size_of::<RecentKey>()], [u8; RecentVal::SIZE]>,
+}
+
+impl AsFd for Records {
+    /// The ring buffer's descriptor: readable when an event is waiting.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.ring.as_fd()
+    }
+}
+
+impl Records {
+    /// Every event waiting in the ring buffer, oldest first.
+    pub fn drain(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        while let Some(item) = self.ring.next() {
+            if let Some(event) = Event::from_bytes(&item) {
+                out.push(event);
+            }
+        }
+        out
+    }
+
+    /// The path the program with this identity was started by, if the kernel noted it.
+    pub fn exec_name(&self, dev: u32, ino: u64) -> Option<String> {
+        let bytes = self.names.get(&ExecKey::new(dev, ino).to_bytes(), 0).ok()?;
+        let used = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        (used > 0).then(|| String::from_utf8_lossy(&bytes[..used]).into_owned())
+    }
+
+    /// How often the decision was reached for a (program, location, hook), sent or not.
+    pub fn attempts(&self, key: &RecentKey) -> Option<u64> {
+        let bytes = self.recent.get(&key.to_bytes(), 0).ok()?;
+        Some(RecentVal::from_bytes(bytes).attempts)
     }
 }
 
@@ -652,6 +698,77 @@ mod tests {
             let (dev, ino) = ident(&f.p("w"));
             f.hooks.unwatch(dev, ino).unwrap();
             fs::write(f.p("w/after"), b"x").unwrap();
+        });
+    }
+
+    #[test]
+    fn a_record_says_how_far_below_the_watched_folder_it_happened() {
+        with_fixture(|f| {
+            let deep = fs::write(f.p("w/sub/new"), b"x");
+            assert_eq!(f.refused(deep, hook::INODE_CREATE).depth, 1);
+            // One event a second for one program and folder.
+            Fixture::next_window();
+            let direct = fs::write(f.p("w/new"), b"x");
+            assert_eq!(f.refused(direct, hook::INODE_CREATE).depth, 0);
+        });
+    }
+
+    #[test]
+    fn fifty_tries_by_an_untrusted_script_are_one_event_that_names_it() {
+        // Issue #69's acceptance case, through the real ring buffer and maps (T17, T19).
+        with_fixture(|f| {
+            let Some(sh) = bin("sh") else { return };
+            f.trust_self();
+            f.trust(&sh, exec_flag::INTERP);
+            let target = f.p("w/unit");
+            let try_it = script(
+                f,
+                "u/try.sh",
+                &format!(
+                    "#!{}\ni=0\nwhile [ $i -lt 50 ]; do echo x > {}; i=$((i+1)); done\n",
+                    sh.display(),
+                    target.display()
+                ),
+            );
+            let _ = succeeded(&mut Command::new(&try_it));
+            assert!(!target.exists());
+            let mut records = f.hooks.take_records().expect("records are taken once");
+            let events = records.drain();
+            let first = events.first().expect("a refusal").to_owned();
+            let name = records
+                .exec_name(first.culprit.dev, first.culprit.ino)
+                .expect("the kernel noted the script");
+            assert_eq!(Path::new(&name), try_it);
+            let key = crate::refusals::counter_key(&first);
+            assert_eq!(records.attempts(&key), Some(50));
+
+            fs::create_dir_all(f.p("etc")).unwrap();
+            fs::create_dir_all(f.p("state")).unwrap();
+            fs::write(f.p("etc/passwd"), "").unwrap();
+            let roots = phylax_core::roots::Roots::under(&f.root);
+            let mut recorder = crate::refusals::Recorder::open(&roots, &f.p("state")).unwrap();
+            let mut places = crate::refusals::Locations::default();
+            places.replace([(ident(&f.p("w")), "/w".to_owned())].into());
+            for record in &events {
+                let seen = crate::refusals::Seen {
+                    record,
+                    exec_name: Some(&name),
+                    attempts: records.attempts(&key),
+                };
+                recorder.record(seen, &places, 1000);
+            }
+            let store = phylax_store::Store::open(f.p("state/state.db")).unwrap();
+            let stored = store
+                .list_events(
+                    phylax_store::Viewer::All,
+                    &phylax_store::EventQuery::default(),
+                )
+                .unwrap();
+            assert_eq!(stored.len(), 1, "{stored:?}");
+            let e = &stored[0].record;
+            assert_eq!(e.program.as_deref(), Some(name.as_str()));
+            assert!(e.summary.contains("(50 times)"), "{}", e.summary);
+            assert!(e.summary.contains("not from any package"), "{}", e.summary);
         });
     }
 

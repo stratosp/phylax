@@ -9,6 +9,7 @@ mod cli;
 mod engine;
 mod events;
 mod monitor;
+mod refusals;
 mod service;
 mod transaction;
 
@@ -31,11 +32,13 @@ use tracing::{error, info, warn};
 use zbus::connection;
 use zbus::object_server::SignalEmitter;
 
+use bpf::hooks::Records;
 use bpf::refresh::Refresh;
 use cli::Args;
 use engine::Engine;
 use events::Events;
 use monitor::{Monitor, Notice};
+use refusals::{Locations, Recorder};
 use service::Service;
 use transaction::Window;
 
@@ -138,8 +141,16 @@ fn run(args: Args) -> Result<(), String> {
         engine.set_protection(PROTECTION_FALLBACK);
         // Its own thread, not the runtime's: checking programs takes a while, and shutting
         // down must not wait for it.
+        let announce = notice_tx.clone();
         std::thread::spawn(move || {
-            protect(&roots, &watch, &state_dir, &protection_tx, &refresh_rx);
+            protect(
+                &roots,
+                &watch,
+                &state_dir,
+                &protection_tx,
+                &refresh_rx,
+                announce,
+            );
         });
     }
 
@@ -168,6 +179,7 @@ fn protect(
     state_dir: &Path,
     out: &mpsc::Sender<(&'static str, String)>,
     asked: &RefreshReceiver<Refresh>,
+    announce: mpsc::Sender<Notice>,
 ) {
     let mut protection = match bpf::start::attach(roots, watch, state_dir) {
         Ok(protection) => protection,
@@ -176,6 +188,11 @@ fn protect(
             return;
         }
     };
+    if let Some((records, places)) = protection.take_records()
+        && let Err(e) = record(roots, state_dir, records, places, announce)
+    {
+        warn!("what would be blocked is not recorded: {e}");
+    }
     let reason = "the kernel programs are recording; nothing is blocked".to_owned();
     let _ = out.blocking_send((PROTECTION_AUDIT, reason));
     while let Ok(mut what) = asked.recv() {
@@ -187,6 +204,24 @@ fn protect(
         }
         protection.refresh(what);
     }
+}
+
+/// Starts the thread that turns what the programs report into events: recording reads files
+/// and writes the database.
+fn record(
+    roots: &Roots,
+    state_dir: &Path,
+    records: Records,
+    places: Arc<Mutex<Locations>>,
+    announce: mpsc::Sender<Notice>,
+) -> Result<(), String> {
+    let recorder = Recorder::open(roots, state_dir)?;
+    std::thread::spawn(move || {
+        if let Err(e) = refusals::serve(records, recorder, &places, &announce) {
+            warn!("no longer recording what would be blocked: {e}");
+        }
+    });
+    Ok(())
 }
 
 /// What reaches the serving loop from other threads.

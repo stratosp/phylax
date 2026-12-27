@@ -18,7 +18,7 @@ use phylax_bpf_abi::{
 };
 
 use crate::kread::{self, file_id, identity, ptr_field, u32_at, u64_at};
-use crate::maps::{SCRATCH, SEED, TASKS, TRUSTED_EXEC};
+use crate::maps::{EXEC_NAMES, NAME_SCRATCH, SCRATCH, SEED, TASKS, TRUSTED_EXEC};
 use crate::offsets::{self as off, get};
 
 /// `/proc/<pid>/stat` counts start times in clock ticks of 10 ms (`USER_HZ` is 100 on every
@@ -519,6 +519,11 @@ pub fn on_check(bprm: u64) {
         taint(next, culprit_kind::EXECUTABLE, &raw const image.id);
         return;
     }
+    // Whatever can be blamed is named now; at a write it may have exited. In the second stage
+    // of a script `filename` still names the script, and `interp` names this image.
+    if !image.trusted || image.flags & exec_flag::INTERP != 0 {
+        remember_name(&raw const image.id, if later_stage { interp } else { filename });
+    }
     let mut magic = [0u8; 2];
     // SAFETY: the helper copies `magic.len()` bytes from the kernel's `bprm->buf`; a bad
     // address is an `Err`.
@@ -542,6 +547,26 @@ pub fn on_check(bprm: u64) {
         return;
     }
     judge_image(next, bprm, &image);
+}
+
+/// Keeps the path at `at` as the name of the program `id`.
+#[inline(never)]
+fn remember_name(id: *const FileId, at: u64) {
+    if at == 0 {
+        return;
+    }
+    let Some(slot) = NAME_SCRATCH.get_ptr_mut(0) else { return };
+    // SAFETY: this CPU's slot, a live map value for this program run.
+    let buf = unsafe { &mut *slot };
+    // SAFETY: the helper copies at most `buf.len()` bytes and stops at the NUL; a bad address
+    // is an `Err`.
+    if unsafe { aya_ebpf::helpers::bpf_probe_read_kernel_str_bytes(at as *const u8, buf) }.is_err()
+    {
+        return;
+    }
+    // SAFETY: `id` points at a live `FileId`.
+    let key = unsafe { ExecKey::new((*id).dev, (*id).ino) };
+    let _ = EXEC_NAMES.insert(&key, &*buf, 0);
 }
 
 /// `bprm_committed_creds`: the exec happened; the state computed for it is now the task's.

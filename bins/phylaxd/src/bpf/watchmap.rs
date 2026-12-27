@@ -35,6 +35,8 @@ const MAX_LINKS: usize = 16;
 pub struct Plan {
     /// By device and inode, as `(dev, ino)`.
     pub watch: BTreeMap<(u32, u64), WatchVal>,
+    /// The path of each identity in `watch`, for events.
+    pub paths: BTreeMap<(u32, u64), String>,
     /// By directory and missing name, as `(dev, ino, name)`.
     pub missing: BTreeMap<(u32, u64, Vec<u8>), WatchVal>,
     /// Watched paths the kernel does not fully cover, with why. For the log; inotify still
@@ -70,6 +72,11 @@ impl Builder<'_> {
         let Some(key) = self.key(on_disk) else {
             return false;
         };
+        let below = on_disk.strip_prefix(&self.roots.root).unwrap_or(on_disk);
+        self.plan
+            .paths
+            .entry(key)
+            .or_insert_with(|| format!("/{}", below.to_string_lossy()));
         let entry = self.plan.watch.entry(key).or_insert(val);
         let critical = (entry.flags | val.flags) & flags::CRITICAL;
         if entry.kind == kind::ANCESTOR && val.kind != kind::ANCESTOR {

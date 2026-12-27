@@ -132,6 +132,8 @@ fn detail(json: &str) -> String {
     let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
     let mut parts = Vec::new();
     parts.extend(text("change").map(|c| format!("change: {c}")));
+    let attempts = value.get("attempts").and_then(serde_json::Value::as_u64);
+    parts.extend(attempts.map(|n| format!("attempts: {n}")));
     parts.extend(text("provenance").map(str::to_owned));
     parts.extend(text("link").map(|l| format!("links to \"{l}\"")));
     let rules: Vec<&str> = value

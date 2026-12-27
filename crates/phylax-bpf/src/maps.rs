@@ -6,8 +6,8 @@ use aya_ebpf::{
     maps::{Array, HashMap, LruHashMap, PerCpuArray, RingBuf},
 };
 use phylax_bpf_abi::{
-    AllowKey, AllowVal, CFG_LEN, ExecKey, ExecVal, MissingKey, RecentKey, SeedKey, TaskRecord,
-    TaskState, WatchKey, WatchVal,
+    AllowKey, AllowVal, CFG_LEN, EXEC_NAME_BYTES, ExecKey, ExecVal, MissingKey, RecentKey,
+    RecentVal, SeedKey, TaskRecord, TaskState, WatchKey, WatchVal,
 };
 
 /// Settings. Index [`phylax_bpf_abi::CFG_MODE`] is the protection mode; zero is "off".
@@ -32,13 +32,23 @@ pub static MISSING: HashMap<MissingKey, WatchVal> = HashMap::with_max_entries(40
 pub static ALLOW: HashMap<AllowKey, AllowVal> = HashMap::with_max_entries(4096, 0);
 
 /// When an event was last sent for a (program, location) pair, so a loop retrying a refused
-/// write sends one event a second, not thousands (T17).
+/// write sends one event a second, not thousands (T17), and how often it tried.
 #[map]
-pub static RECENT: LruHashMap<RecentKey, u64> = LruHashMap::with_max_entries(1024, 0);
+pub static RECENT: LruHashMap<RecentKey, RecentVal> = LruHashMap::with_max_entries(1024, 0);
 
 /// Events for `phylaxd`: 256 KiB, about 2,000 records.
 #[map]
 pub static EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+
+/// The path each program that may be blamed was started by, by device and inode, so that an
+/// event can name it even after it has exited.
+#[map]
+pub static EXEC_NAMES: LruHashMap<ExecKey, [u8; EXEC_NAME_BYTES]> =
+    LruHashMap::with_max_entries(1024, 0);
+
+/// One buffer per CPU to read a path into: it does not fit on the stack.
+#[map]
+pub static NAME_SCRATCH: PerCpuArray<[u8; EXEC_NAME_BYTES]> = PerCpuArray::with_max_entries(1, 0);
 
 /// `BPF_F_NO_PREALLOC`: allocate entries when they are added, not when the map is created.
 const NO_PREALLOC: u32 = 1;

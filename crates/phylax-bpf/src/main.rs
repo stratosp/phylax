@@ -40,6 +40,7 @@ const NO_HIT: Hit = Hit {
     val: phylax_bpf_abi::WatchVal { id: 0, tier: 0, kind: 0, flags: 0, pad: 0 },
     dev: 0,
     ino: 0,
+    depth: 0,
 };
 
 /// Makes sure the task has a trust record, then decides.

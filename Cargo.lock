@@ -706,6 +706,7 @@ dependencies = [
  "phylax-posture",
  "phylax-sensors",
  "phylax-store",
+ "rustix",
  "serde_json",
  "tokio",
  "tracing",
