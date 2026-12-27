@@ -1131,10 +1131,11 @@ mod tests {
         // T02: trust must not carry over to another file.
         with_fixture(|f| {
             let Some(cp) = bin("cp") else { return };
+            // Before `twins`, which starts processes: a record, once made, is not reseeded.
+            f.trust_self();
             let Some((one, two)) = twins(f, &[]) else {
                 return;
             };
-            f.trust_self();
             let (listed, other) = (one.join("cp"), two.join("cp"));
             fs::copy(&cp, &listed).unwrap();
             fs::copy(&cp, &other).unwrap();
