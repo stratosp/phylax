@@ -102,7 +102,7 @@ pub fn resolve<T>(
             source: Source::Local,
             value: local(),
             notice: Some(format!(
-                "phylax: no daemon answered on the {} ({}); using local results",
+                "phylax-monitor: no daemon answered on the {} ({}); using local results",
                 bus.name(),
                 why.replace('\n', " ")
             )),

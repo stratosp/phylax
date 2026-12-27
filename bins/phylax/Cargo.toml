@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+# The command is `phylax-monitor` (ADR 0009); the crate keeps its name.
+[[bin]]
+name = "phylax-monitor"
+path = "src/main.rs"
+
 [dependencies]
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "suggestions"] }
 phylax-core.workspace = true

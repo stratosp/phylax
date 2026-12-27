@@ -9,4 +9,4 @@ Target = *
 [Action]
 Description = Telling Phylax the transaction is done...
 When = PostTransaction
-Exec = /usr/bin/phylax txn end
+Exec = /usr/bin/phylax-monitor txn end

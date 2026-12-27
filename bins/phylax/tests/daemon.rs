@@ -1,4 +1,4 @@
-//! End-to-end tests of the daemon path: the real `phylax` binary talks to an in-process mock
+//! End-to-end tests of the daemon path: the real `phylax-monitor` binary talks to an in-process mock
 //! daemon on the session bus, and falls back to local checks when no daemon answers.
 //!
 //! These need a session bus. Run `dbus-run-session -- cargo test -p phylax`. Without one they
@@ -65,7 +65,7 @@ impl MockDaemon {
 }
 
 fn phylax(args: Vec<String>) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_phylax"))
+    Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
         .args(args)
         .env_remove("NO_COLOR")
         .output()

@@ -1,4 +1,4 @@
-//! End-to-end tests of the `phylax` binary in `--local` mode, against fixture roots.
+//! End-to-end tests of the `phylax-monitor` binary in `--local` mode, against fixture roots.
 //!
 //! The hidden `--roots <dir>` flag points the in-process checks (and the configuration
 //! lookup) at a fixture tree, so nothing here reads the host's `/sys` or `/etc`.
@@ -13,7 +13,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn phylax(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_phylax"))
+    Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
         .args(args)
         // A stray terminal setting must not change what the tests see.
         .env_remove("NO_COLOR")
@@ -198,7 +198,7 @@ fn version_and_help_exit_0() {
     assert_eq!(code(&v), 0);
     assert_eq!(
         stdout(&v),
-        format!("phylax {}\n", env!("CARGO_PKG_VERSION"))
+        format!("phylax-monitor {}\n", env!("CARGO_PKG_VERSION"))
     );
     let h = phylax(&["--help"]);
     assert_eq!(code(&h), 0);

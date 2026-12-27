@@ -25,7 +25,7 @@ cargo fmt --all                                    # format
 cargo clippy --workspace --all-targets -- -D warnings
 dbus-run-session -- cargo test --workspace         # the D-Bus tests need a session bus
 cargo deny check                                   # licences, advisories, sources
-./target/debug/phylax posture                      # try the CLI
+./target/debug/phylax-monitor posture                      # try the CLI
 ```
 
 All of `fmt --check`, `clippy -D warnings`, `test` and `deny check` must pass before a
@@ -47,7 +47,7 @@ commit. CI runs the same commands.
 | `bins/phylaxd` | Always-on, read-only daemon | M0–M1 |
 | `bins/phylax-actiond` | Privileged helper for allow/revert/quarantine (polkit-gated) | M1 |
 | `bins/phylax-notify` | Session notifications and tray | M1 |
-| `bins/phylax` | CLI | all |
+| `bins/phylax` | CLI (`phylax-monitor`) | all |
 | `bins/phylax-gui` | Slint dashboard | M4 |
 | `rules/` | YAML rules: `persistence/`, `behaviour/` | M1+ |
 | `dist/` | systemd units, polkit policy, alpm hooks, D-Bus service files, PKGBUILD | M0+ |
@@ -124,7 +124,7 @@ One agent should own one crate per task. Changes that cross crates go through
 - M0 is complete (exit test passed on CachyOS, #20): config, roots, D-Bus contract, store,
   posture framework with nine checks (Secure Boot, BPF-LSM, disk encryption, snapshots,
   network listeners, SSH keys, Flatpak access, companion tools, system updates), `phylaxd`,
-  the `phylax` CLI and the `dist/` packaging. `phylaxd` idles at about 7 MB RSS.
+  the `phylax-monitor` CLI and the `dist/` packaging. `phylaxd` idles at about 7 MB RSS.
 - `phylaxd` reports protection `off` until M1; nothing blocks or reverts yet.
 - Then M1, the headline feature: the persistence monitor with BPF-LSM blocking (see
   `docs/ARCHITECTURE.md` §1a and §4A, ADR 0003).
