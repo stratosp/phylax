@@ -40,7 +40,7 @@ use events::Events;
 use monitor::{Monitor, Notice};
 use refusals::{Locations, Recorder};
 use service::Service;
-use transaction::Window;
+use transaction::{PacmanGate, Window};
 
 fn main() -> ExitCode {
     let args = match Args::try_parse() {
@@ -116,9 +116,17 @@ fn run(args: Args) -> Result<(), String> {
         .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
     let timeout =
         Duration::from_secs(60 * u64::from(config.transaction.timeout_minutes.clamp(1, 120)));
-    let window_setup = monitor
-        .as_ref()
-        .map(|p| (p.monitor.clone(), notice_tx.clone(), refresh_tx, timeout));
+    let gate = Arc::new(PacmanGate::default());
+    let window_setup = monitor.as_ref().map(|p| {
+        let monitor = p.monitor.clone();
+        (
+            monitor,
+            notice_tx.clone(),
+            refresh_tx,
+            gate.clone(),
+            timeout,
+        )
+    });
     let service_roots = roots.clone();
     let protection = monitor
         .is_some()
@@ -150,6 +158,7 @@ fn run(args: Args) -> Result<(), String> {
                 &protection_tx,
                 &refresh_rx,
                 announce,
+                &gate,
             );
         });
     }
@@ -180,6 +189,7 @@ fn protect(
     out: &mpsc::Sender<(&'static str, String)>,
     asked: &RefreshReceiver<Refresh>,
     announce: mpsc::Sender<Notice>,
+    gate: &PacmanGate,
 ) {
     let mut protection = match bpf::start::attach(roots, watch, state_dir) {
         Ok(protection) => protection,
@@ -193,6 +203,7 @@ fn protect(
     {
         warn!("what would be blocked is not recorded: {e}");
     }
+    gate.connect(protection.pacman_switch());
     let reason = "the kernel programs are recording; nothing is blocked".to_owned();
     let _ = out.blocking_send((PROTECTION_AUDIT, reason));
     while let Ok(mut what) = asked.recv() {
@@ -236,6 +247,7 @@ type WindowSetup = (
     Arc<Mutex<Monitor>>,
     mpsc::Sender<Notice>,
     RefreshSender<Refresh>,
+    Arc<PacmanGate>,
     Duration,
 );
 
@@ -332,8 +344,8 @@ async fn serve(
         roots,
         window,
     } = interface;
-    let window = window.map(|(monitor, notices, refresh, timeout)| {
-        let window = Window::new(monitor, notices, refresh, timeout);
+    let window = window.map(|(monitor, notices, refresh, gate, timeout)| {
+        let window = Window::new(monitor, notices, refresh, gate, timeout);
         window.resume(now());
         window
     });

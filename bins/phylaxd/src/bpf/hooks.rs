@@ -23,6 +23,10 @@ use phylax_bpf_abi::{
     RecentKey, RecentVal, SeedKey, TaskRecord, TaskState, WatchKey, WatchVal, hook, name_hash,
 };
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tracing::warn;
+
 use super::args;
 use super::btf::{Btf, BtfError};
 use super::offsets::{BTRFS_FIELDS, FIELDS, ResolveError, resolve};
@@ -73,7 +77,8 @@ pub struct Hooks {
     /// Whether btrfs subvolumes can be told apart: false only if the kernel showed no btrfs
     /// type information when the programs were loaded.
     pub btrfs: bool,
-    config: Array<MapData, u32>,
+    /// Shared with the pacman window, which is opened from another thread.
+    config: Arc<Mutex<Array<MapData, u32>>>,
     watch: HashMap<MapData, [u8; WatchKey::SIZE], [u8; WatchVal::SIZE]>,
     watch_devs: HashMap<MapData, u32, u8>,
     missing: HashMap<MapData, [u8; MissingKey::SIZE], [u8; WatchVal::SIZE]>,
@@ -105,6 +110,18 @@ fn btrfs_offsets(
         _ => resolve(kernel, BTRFS_FIELDS),
     };
     offsets.map(Some).map_err(LoadError::Offset)
+}
+
+fn set_config(
+    config: &Mutex<Array<MapData, u32>>,
+    index: u32,
+    value: u32,
+) -> Result<(), LoadError> {
+    config
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set(index, &value, 0)
+        .map_err(|e| aya_err(&e))
 }
 
 /// Loads `object`, resolving offsets from the BTF at `kernel_btf`. Nothing is attached yet:
@@ -183,7 +200,7 @@ pub fn load(object: &Path, kernel_btf: &Path) -> Result<Hooks, LoadError> {
         attached: Vec::new(),
         skipped,
         btrfs: has_btrfs,
-        config,
+        config: Arc::new(Mutex::new(config)),
         watch,
         watch_devs,
         missing,
@@ -233,7 +250,7 @@ impl Hooks {
     /// # Errors
     /// [`LoadError::Aya`] if the map cannot be written.
     pub fn set_mode(&mut self, mode: u32) -> Result<(), LoadError> {
-        self.config.set(CFG_MODE, &mode, 0).map_err(|e| aya_err(&e))
+        set_config(&self.config, CFG_MODE, mode)
     }
 
     /// Turns judging on for the file system with this `s_dev`. Without it nothing watched on
@@ -367,9 +384,17 @@ impl Hooks {
     /// # Errors
     /// [`LoadError::Aya`] if the map cannot be written.
     pub fn set_pacman_window(&mut self, open: bool) -> Result<(), LoadError> {
-        self.config
-            .set(CFG_PACMAN, &u32::from(open), 0)
-            .map_err(|e| aya_err(&e))
+        set_config(&self.config, CFG_PACMAN, u32::from(open))
+    }
+
+    /// The same, for another thread to hold.
+    pub fn pacman_switch(&self) -> impl FnMut(bool) + Send + 'static {
+        let config = self.config.clone();
+        move |open| {
+            if let Err(e) = set_config(&config, CFG_PACMAN, u32::from(open)) {
+                warn!("cannot tell the kernel programs about the pacman window: {e}");
+            }
+        }
     }
 
     /// The trust records the kernel holds, keyed by `task_struct` address. For tests and
@@ -1571,7 +1596,9 @@ mod tests {
             assert!(!f.p("w/closed").exists());
             f.hooks.drain_events();
 
-            f.hooks.set_pacman_window(true).unwrap();
+            let gate = crate::transaction::PacmanGate::default();
+            gate.connect(f.hooks.pacman_switch());
+            gate.set(true);
             assert!(succeeded(
                 Command::new(&pacman).arg(&sh).args(["-c", &line("w/open")])
             ));
@@ -1579,7 +1606,7 @@ mod tests {
             let events = f.hooks.drain_events();
             assert!(events.iter().any(|e| e.verdict == verdict::ALLOWED_PACMAN));
 
-            f.hooks.set_pacman_window(false).unwrap();
+            gate.set(false);
             Fixture::next_window();
             assert!(!succeeded(
                 Command::new(&pacman)

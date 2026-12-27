@@ -123,6 +123,11 @@ impl Protection {
         Some((self.hooks.take_records()?, self.places.clone()))
     }
 
+    /// How to open and close the pacman window in the kernel.
+    pub fn pacman_switch(&self) -> impl FnMut(bool) + Send + 'static {
+        self.hooks.pacman_switch()
+    }
+
     /// Brings the maps up to date. A failure is logged; what was there stays.
     pub fn refresh(&mut self, what: Refresh) {
         if let Err(e) = self.refresh_watch() {
