@@ -1,7 +1,10 @@
 # Maintainer: Stratos <https://github.com/stratosp>
 #
 # Builds Phylax from the git repository. Build it with `makepkg -si` in this directory.
-pkgname=phylax-git
+# Not `phylax-git`: the AUR package of that name is another project, and an AUR helper would
+# install it over this one as an update (THREAT-MODEL.md T35).
+pkgname=phylax-monitor-git
+_repo=phylax
 pkgver=0.0.1.r0.g0000000
 pkgrel=1
 pkgdesc='Persistence monitor and security posture checks for Arch Linux and CachyOS'
@@ -12,9 +15,10 @@ depends=('polkit' 'dbus' 'gcc-libs' 'glibc' 'systemd')
 # bpf-linker and rust-src build the kernel-side BPF object (crates/phylax-bpf/README.md).
 makedepends=('bpf-linker' 'cargo' 'git' 'rust-src')
 provides=("${pkgname%-git}")
-conflicts=("${pkgname%-git}")
+# 'phylax' because both install /usr/bin/phylax; it also covers this package's old name.
+conflicts=("${pkgname%-git}" 'phylax')
 backup=('etc/phylax/phylax.toml')
-source=("${pkgname%-git}::git+https://github.com/stratosp/phylax.git")
+source=("$_repo::git+https://github.com/stratosp/phylax.git")
 b2sums=('SKIP')
 # makepkg's LTO flags make the bundled SQLite objects unreadable to Rust's linker.
 # Cargo strips the Rust binaries itself (profile.release.strip); makepkg's strip would also
@@ -22,14 +26,14 @@ b2sums=('SKIP')
 options=('!lto' '!debug' '!strip')
 
 pkgver() {
-    cd "${pkgname%-git}"
+    cd "$_repo"
     local version
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
     printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 prepare() {
-    cd "${pkgname%-git}"
+    cd "$_repo"
     export RUSTUP_TOOLCHAIN=stable
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
     # The BPF crate is built with -Z build-std, so it vendors its own sources and the
@@ -38,7 +42,7 @@ prepare() {
 }
 
 build() {
-    cd "${pkgname%-git}"
+    cd "$_repo"
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     # --frozen is --locked plus --offline: the dependencies were fetched in prepare().
@@ -47,7 +51,7 @@ build() {
 }
 
 check() {
-    cd "${pkgname%-git}"
+    cd "$_repo"
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     # The D-Bus tests skip themselves when there is no session bus, as in a build chroot.
@@ -55,7 +59,7 @@ check() {
 }
 
 package() {
-    cd "${pkgname%-git}"
+    cd "$_repo"
     install -Dm755 target/release/phylax -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylaxd -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylax-actiond -t "$pkgdir/usr/bin"
