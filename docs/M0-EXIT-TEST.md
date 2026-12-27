@@ -44,10 +44,10 @@ sudo journalctl -k -b --no-pager | grep -iE 'seccomp|SIGSYS|audit.*phylaxd' | ta
 - `Failed to … own io.github.stratosp.Phylax1` means the D-Bus policy was not picked up:
   `sudo systemctl reload dbus` (or reboot) and retry.
 
-## 3. `phylax status`
+## 3. `phylax-monitor status`
 
 ```sh
-phylax status
+phylax-monitor status
 echo "exit code: $?"
 ```
 
@@ -57,10 +57,10 @@ echo "exit code: $?"
 - [ ] `Modules:` lists posture on; `Last posture run:` is recent.
 - [ ] Exit code 0.
 
-## 4. `phylax posture`: compare each check with reality
+## 4. `phylax-monitor posture`: compare each check with reality
 
 ```sh
-phylax posture
+phylax-monitor posture
 echo "exit code: $?"       # 0 = fine, 1 = a check is red, 3 = could not determine
 ```
 
@@ -90,8 +90,8 @@ Known, expected differences (not bugs):
 Also try, once:
 
 ```sh
-phylax posture --json | head -30      # machine-readable output
-phylax --local posture                # runs the checks as you, without the daemon (listeners will show more "unknown")
+phylax-monitor posture --json | head -30      # machine-readable output
+phylax-monitor --local posture                # runs the checks as you, without the daemon (listeners will show more "unknown")
 ```
 
 ## 5. Resource budget
@@ -120,7 +120,7 @@ I measured 1.5 OK offline on systemd 255; yours may differ.
 Only if you have another account that is not in `wheel`:
 
 ```sh
-sudo -u OTHERUSER phylax status     # should work
+sudo -u OTHERUSER phylax-monitor status     # should work
 sudo -u OTHERUSER busctl call io.github.stratosp.Phylax1 /io/github/stratosp/Phylax1 \
   io.github.stratosp.Phylax1.Daemon RefreshPosture    # should say "Access denied"
 ```

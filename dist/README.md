@@ -16,7 +16,7 @@ Everything that is installed outside the binaries.
 ```sh
 cd dist && makepkg -si
 sudo systemctl enable --now phylaxd
-phylax status
+phylax-monitor status
 ```
 
 ## Check locally

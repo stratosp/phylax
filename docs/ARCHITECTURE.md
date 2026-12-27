@@ -54,7 +54,7 @@ management; Windows or macOS; duplicating OpenSnitch or Lynis.
 | --- | --- | --- | --- |
 | `phylaxd` | Always | < 25 MB RSS | ~0% idle |
 | `phylax-notify` | While logged in | < 10 MB RSS | ~0% idle |
-| `phylax` CLI | When invoked | not resident | seconds |
+| `phylax-monitor` CLI | When invoked | not resident | seconds |
 | `phylax-gui` | Only while open | < 80 MB RSS | idle when unfocused |
 | Behaviour sensor | Only if enabled | < 40 MB RSS | < 2% |
 | `clamscan` / `clamd` | Only during targeted scans | roughly 1–1.5 GB while loaded (estimate) | bursts |
@@ -124,7 +124,7 @@ Recorded in ADR 0003 (blocking; hooks and toolchain in ADR 0006; the trust decis
 ```
  Your session (runs as you)
  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐
- │ phylax-notify │  │  phylax CLI   │  │  phylax-gui   │
+ │ phylax-notify │  │  phylax-monitor│  │  phylax-gui   │
  └───────┬───────┘  └───────┬───────┘  └───────┬───────┘
          │ requests and signals                 │
  ════════╧═════ D-Bus system bus · polkit ══════╧═══════════
@@ -224,7 +224,7 @@ Pipeline:
    the path (recording that accepts nothing). The seen copy is the "previous version" of
    step 6, and finds changes made while the daemon was down.
 4. pacman-owned file changed inside a pacman transaction (alpm hooks call
-   `phylax txn begin|end`) → auto-accept and log, recording the owning package. Changes to
+   `phylax-monitor txn begin|end`) → auto-accept and log, recording the owning package. Changes to
    system locations made while the window is open are judged when it closes; those a
    transaction did not list are reviewed if an untrusted package's scripts or hooks were
    involved (ADR 0005, 0008).
@@ -248,7 +248,7 @@ Phylax does not write its own PKGBUILD analyser.
 - **Pre-build checks:** integrate an existing AUR scanner. aur-scanner (GPL-3.0) and
   pkgwatch (MIT, Rust) both hook into paru or yay. Phylax detects which is installed, shows
   its recent verdicts and recommends one if none is.
-- **Installed-package blocklist check:** `phylax packages` compares `pacman -Qm` with
+- **Installed-package blocklist check:** `phylax-monitor packages` compares `pacman -Qm` with
   community lists of known-malicious AUR packages, fetched by the CLI as the user (opt-in).
 - **Provenance:** persistence events record the owning package and whether they happened
   inside a pacman transaction.
@@ -312,7 +312,7 @@ cookie stores or `~/.ssh`.
 | `phylaxd` | root, hardened, no network | always | sensors, rules, baseline, events, posture, targeted scans |
 | `phylax-actiond` | root | D-Bus activated, exits after 60 s idle | allow, revert, quarantine, restore, settings |
 | `phylax-notify` | user | user service | notifications, tray, daemon watchdog |
-| `phylax` | user | per command | every feature; opt-in network (VirusTotal, AUR blocklists, OSV) |
+| `phylax-monitor` | user | per command | every feature; opt-in network (VirusTotal, AUR blocklists, OSV) |
 | `phylax-gui` | user | while open | persistence events, posture, quarantine, settings |
 
 - **D-Bus:** `io.github.stratosp.Phylax1` (daemon), `io.github.stratosp.Phylax1.Action`
@@ -358,8 +358,8 @@ GUI; tracing + tracing-journald; cargo-deny.
 ## 7. Milestones
 
 1. **M0 — skeleton and posture.** Workspace, `phylax-dbus`, config, store,
-   `phylax status`, Arch-specific posture checks including whether BPF-LSM is active.
-   *Exit:* `phylax posture` correct on a real machine; `phylaxd` idles under 15 MB.
+   `phylax-monitor status`, Arch-specific posture checks including whether BPF-LSM is active.
+   *Exit:* `phylax-monitor posture` correct on a real machine; `phylaxd` idles under 15 MB.
 2. **M1 — persistence monitor with blocking.** `phylax-bpf` hooks, process-chain trust,
    both tiers, inotify fallback, baseline and first-run review, transaction window with
    package provenance, `phylax-actiond` with polkit approvals and managed accounts,
@@ -368,7 +368,7 @@ GUI; tracing + tracing-journald; cargo-deny.
    removed from `lsm=`, the fallback alerts and reverts.
 3. **M2 — package trust.** Blocklist check of installed packages; detection of an AUR
    scanner hook and display of its verdicts. *Exit:* a fixture package on a test blocklist
-   turns the posture check red; scanner verdicts appear in `phylax packages`.
+   turns the posture check red; scanner verdicts appear in `phylax-monitor packages`.
 4. **M3 — targeted scans.** ClamAV and YARA-X on files referenced by events; quarantine;
    CIRCL lookups. *Exit:* an EICAR file referenced by a fake autostart entry is detected and
    quarantined; nothing ClamAV-related stays resident afterwards.

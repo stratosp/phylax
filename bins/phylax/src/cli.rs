@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Persistence monitor for Arch Linux and CachyOS.
 #[derive(Debug, Parser)]
-#[command(name = "phylax", version)]
+#[command(name = "phylax-monitor", version)]
 pub struct Cli {
     /// What to do. Without a command, prints this help.
     #[command(subcommand)]
@@ -76,7 +76,7 @@ pub enum Command {
         long_about = "Emergency: switch blocking off until the daemon restarts, for \
         when a block stops updates or login. Administrators only.\n\n\
         If there is no desktop to ask for a password, use a text console \
-        (Ctrl+Alt+F3), log in and run:\n\n  sudo phylax unblock-all\n\n\
+        (Ctrl+Alt+F3), log in and run:\n\n  sudo phylax-monitor unblock-all\n\n\
         If that does not work, stop the daemon, which drops all blocking:\n\n  \
         sudo systemctl stop phylaxd\n\n\
         If you cannot log in at all, add systemd.mask=phylaxd.service to the kernel \

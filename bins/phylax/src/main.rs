@@ -1,4 +1,4 @@
-//! `phylax` command-line interface.
+//! `phylax-monitor` command-line interface.
 //!
 //! Implemented so far: `status`, `posture`, `events`, `allow`, `revert`, `keep`, `unblock-all`
 //! and `txn` (for the alpm hooks). `status` and `posture` ask the daemon first (system bus, or the
@@ -131,7 +131,7 @@ fn txn(cli: &Cli, step: Step) -> ExitCode {
     };
     if let Some(why) = warning {
         eprintln!(
-            "phylax: warning: {why}; changes made during this transaction are not \
+            "phylax-monitor: warning: {why}; changes made during this transaction are not \
              attributed to pacman"
         );
     }
@@ -155,7 +155,7 @@ fn done(result: Result<u8, String>) -> ExitCode {
 
 /// Reports an error that stops the command and exits 3.
 fn fail(message: &str) -> ExitCode {
-    eprintln!("phylax: {message}");
+    eprintln!("phylax-monitor: {message}");
     ExitCode::from(EXIT_UNKNOWN)
 }
 
@@ -181,7 +181,7 @@ fn roots(cli: &Cli) -> Roots {
 fn load_config(roots: &Roots) -> Config {
     let path: PathBuf = roots.etc.join("phylax/phylax.toml");
     Config::load(&path).unwrap_or_else(|e| {
-        eprintln!("phylax: {e}; using the default configuration");
+        eprintln!("phylax-monitor: {e}; using the default configuration");
         Config::default()
     })
 }

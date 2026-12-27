@@ -6,7 +6,7 @@
 #
 #   section     id of a [[section]] below
 #   summary     the recommendation in one line
-#   check       a Phylax check id (see `phylax posture --json`), or "none"
+#   check       a Phylax check id (see `phylax-monitor posture --json`), or "none"
 #   integrated  optional: the tool that already covers it (for example "lynis", reached
 #               through ClamUI), so Phylax links to it instead of re-implementing it
 #   status      "applicable" (the default) or "not-applicable" (needs `reason`; used for

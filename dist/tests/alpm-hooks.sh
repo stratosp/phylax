@@ -53,7 +53,7 @@ done
 busctl --no-pager status io.github.stratosp.Phylax1 >/dev/null || fail "the daemon did not start"
 
 out=$(pacman -U --noconfirm "$(probe phylax-probe)" 2>&1) || fail "pacman failed: $out"
-grep -q 'phylax: warning' <<<"$out" && fail "a hook was not accepted: $out"
+grep -q 'phylax-monitor: warning' <<<"$out" && fail "a hook was not accepted: $out"
 grep -q 'transaction window opened' "$work/phylaxd.log" || fail "no window was opened"
 grep -q 'transaction window closed' "$work/phylaxd.log" || fail "the window was not closed"
 ok "pacman's hooks open and close the window"
@@ -65,5 +65,5 @@ grep -q 'phylax-probe-listed.service' <<<"$events" && fail "event for a listed f
 ok "the scriptlet's unit is put up for review, the listed one is not"
 
 out=$(pacman -R --noconfirm phylax-probe 2>&1) || fail "pacman -R failed: $out"
-grep -q 'phylax: warning' <<<"$out" && fail "a hook was not accepted: $out"
+grep -q 'phylax-monitor: warning' <<<"$out" && fail "a hook was not accepted: $out"
 ok "removal goes through the window too"

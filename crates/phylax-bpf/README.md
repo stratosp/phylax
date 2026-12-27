@@ -73,7 +73,7 @@ Each refusal (or, in audit mode, each would-be refusal) goes into the `EVENTS` r
 most once a second for one program, location and hook. `RECENT` counts every attempt, sent or
 not, and `EXEC_NAMES` keeps the path each program that may be blamed was started by, so it can
 be named after it has exited. `phylaxd` (`bins/phylaxd/src/refusals.rs`) turns these into
-events; see them with `phylax events --all`.
+events; see them with `phylax-monitor events --all`.
 
 ## Hook arguments
 

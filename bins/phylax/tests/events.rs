@@ -1,4 +1,4 @@
-//! `phylax events`, `allow`, `revert`, `keep` and `unblock-all` against a mock daemon and a
+//! `phylax-monitor events`, `allow`, `revert`, `keep` and `unblock-all` against a mock daemon and a
 //! mock helper on the session bus (#79; T07, T13). See `daemon.rs` about `PHYLAX_REQUIRE_BUS`.
 
 // The `#[interface]` macro generates public items that cannot carry doc comments.
@@ -83,7 +83,7 @@ impl MockAction {
 
 async fn phylax(args: &'static [&'static str]) -> (Option<i32>, String, String) {
     let out: Output = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_phylax"))
+        Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
             .arg("--session-bus")
             .args(args)
             .env("HOME", "/home/tester")
@@ -99,19 +99,19 @@ async fn phylax(args: &'static [&'static str]) -> (Option<i32>, String, String) 
 
 #[test]
 fn help_says_how_to_recover_from_a_terminal() {
-    let out = Command::new(env!("CARGO_BIN_EXE_phylax"))
+    let out = Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
         .args(["unblock-all", "--help"])
         .output()
         .unwrap();
     let help = String::from_utf8_lossy(&out.stdout);
     for expected in [
-        "sudo phylax unblock-all",
+        "sudo phylax-monitor unblock-all",
         "systemctl stop phylaxd",
         "rescue",
     ] {
         assert!(help.contains(expected), "{help}");
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_phylax"))
+    let out = Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
         .args(["allow", "1", "--once", "--always"])
         .output()
         .unwrap();
@@ -205,13 +205,13 @@ async fn every_command_and_what_a_refusal_looks_like() {
 
     let (code, _, err) = phylax(&["revert", "99"]).await;
     assert_eq!(code, Some(3));
-    assert_eq!(err.trim_end(), "phylax: no such event");
+    assert_eq!(err.trim_end(), "phylax-monitor: no such event");
 
     calls.lock().unwrap().deny = true;
     for args in [&["allow", "1"] as &[&str], &["unblock-all"]] {
         let args: &'static [&str] = args.to_vec().leak();
         let (code, out, err) = phylax(args).await;
         assert_eq!((code, out.as_str()), (Some(3), ""));
-        assert_eq!(err.trim_end(), "phylax: not authorized");
+        assert_eq!(err.trim_end(), "phylax-monitor: not authorized");
     }
 }

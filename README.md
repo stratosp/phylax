@@ -25,7 +25,7 @@ they build.
 | Module | What it gives you |
 | --- | --- |
 | **Persistence monitor** (core) | Blocks untrusted writes to startup locations (systemd units, autostart entries, cron, `authorized_keys`, `ld.so.preload`, `sudoers`, `pam.d`) using BPF-LSM, and asks you; shell profiles and launchers get an alert with one-click Revert. Falls back to alert-and-revert if the kernel doesn't allow blocking |
-| Package trust | `phylax packages`: checks installed AUR packages against community lists of known-malicious packages, and shows verdicts from your AUR scanner |
+| Package trust | `phylax-monitor packages`: checks installed AUR packages against community lists of known-malicious packages, and shows verdicts from your AUR scanner |
 | Targeted scans | ClamAV, YARA-X and the daily Phylax detection feed on the files a suspicious entry points at, with quarantine; nothing is kept running between scans |
 | Posture checks | A traffic-light report: updates, blocklisted packages, AUR scanner present, Secure Boot, disk encryption, snapshots, open ports, SSH keys, Flatpak permissions |
 | Behaviour sensor (optional) | eBPF-based behaviour rules using Kunai's event stream |

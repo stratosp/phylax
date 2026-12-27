@@ -1,4 +1,4 @@
-//! `phylax txn begin|end`, what the alpm hooks run (#63): it must never fail a transaction
+//! `phylax-monitor txn begin|end`, what the alpm hooks run (#63): it must never fail a transaction
 //! (T07). The mock daemon answers on the session bus; see `daemon.rs` about `PHYLAX_REQUIRE_BUS`.
 
 // The `#[interface]` macro generates public items that cannot carry doc comments.
@@ -37,7 +37,7 @@ impl MockDaemon {
 
 async fn phylax(args: &'static [&'static str]) -> Output {
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_phylax"))
+        Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
             .args(args)
             .output()
             .expect("run phylax")
@@ -53,7 +53,7 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn it_is_for_hooks_so_general_help_leaves_it_out() {
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_phylax"))
+        let out = Command::new(env!("CARGO_BIN_EXE_phylax-monitor"))
             .args(args)
             .output()
             .unwrap();

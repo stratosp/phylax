@@ -51,7 +51,7 @@ for _ in $(seq 50); do
     sleep 0.2
 done
 useradd -m tester
-runuser -u tester -- phylax status
+runuser -u tester -- phylax-monitor status
 
 echo "--- D-Bus starts the helper when it is called"
 # There is no event 1, so "no such event" is the helper itself answering.

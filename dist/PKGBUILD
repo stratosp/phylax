@@ -15,8 +15,7 @@ depends=('polkit' 'dbus' 'gcc-libs' 'glibc' 'systemd')
 # bpf-linker and rust-src build the kernel-side BPF object (crates/phylax-bpf/README.md).
 makedepends=('bpf-linker' 'cargo' 'git' 'rust-src')
 provides=("${pkgname%-git}")
-# 'phylax' because both install /usr/bin/phylax; it also covers this package's old name.
-conflicts=("${pkgname%-git}" 'phylax')
+conflicts=("${pkgname%-git}")
 backup=('etc/phylax/phylax.toml')
 source=("$_repo::git+https://github.com/stratosp/phylax.git")
 b2sums=('SKIP')
@@ -60,7 +59,7 @@ check() {
 
 package() {
     cd "$_repo"
-    install -Dm755 target/release/phylax -t "$pkgdir/usr/bin"
+    install -Dm755 target/release/phylax-monitor -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylaxd -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylax-actiond -t "$pkgdir/usr/bin"
     install -Dm644 crates/phylax-bpf/target/bpfel-unknown-none/release/phylax-bpf \

@@ -452,7 +452,7 @@ impl WatchedPaths {
         }
     }
 
-    /// Every watched entry, defaults first, for the kernel-side watch map and `phylax status`.
+    /// Every watched entry, defaults first, for the kernel-side watch map and `phylax-monitor status`.
     #[must_use]
     pub fn entries(&self) -> &[WatchedPath] {
         &self.entries

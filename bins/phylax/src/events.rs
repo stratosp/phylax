@@ -1,4 +1,4 @@
-//! `phylax events`, `allow`, `revert`, `keep` and `unblock-all`.
+//! `phylax-monitor events`, `allow`, `revert`, `keep` and `unblock-all`.
 //!
 //! Events come from the daemon; the other four are asked of the privileged helper, which
 //! checks who is asking and has polkit ask for any password. This program never reads one.
@@ -58,8 +58,8 @@ fn full(e: &EventInfo, now: u64) -> String {
     if e.state == "new" {
         let _ = writeln!(
             out,
-            "           next: phylax allow {id} or phylax revert {id}; for a refused write, \
-             phylax keep {id}",
+            "           next: phylax-monitor allow {id} or phylax-monitor revert {id}; for a refused write, \
+             phylax-monitor keep {id}",
             id = e.id
         );
     }
@@ -110,7 +110,7 @@ pub fn events(bus: Bus, id: Option<u64>, all: bool, json: bool, now: u64) -> Res
     let hidden = found.len() - shown.len();
     if hidden > 0 {
         let s = if hidden == 1 { "" } else { "s" };
-        eprintln!("phylax: {hidden} system event{s} not shown; use --all");
+        eprintln!("phylax-monitor: {hidden} system event{s} not shown; use --all");
     }
     Ok(EXIT_OK)
 }
