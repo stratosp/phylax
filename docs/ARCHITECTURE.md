@@ -75,7 +75,7 @@ Recorded in ADR 0003 (blocking; hooks and toolchain in ADR 0006; the trust decis
 | 7 | Multiple accounts | Users handle their home folder, `wheel` handles system locations; "managed accounts" route approvals to an admin; blocked writes wait for the right person |
 | 8 | GUI toolkit | Slint |
 | 9 | Online features | One first-run switch, on by default: blocklists, CIRCL known-file lookups, Phylax detection feed. VirusTotal / MalwareBazaar in Advanced settings. Files never uploaded |
-| 10 | Distribution | AUR (`phylax`, `phylax-bin`) → CachyOS repositories → Arch `extra` long-term; signed, CI-built, reproducible where possible |
+| 10 | Distribution | AUR (`phylax-monitor`, `phylax-monitor-bin`; ADR 0009) → CachyOS repositories → Arch `extra` long-term; signed, CI-built, reproducible where possible |
 
 ### How blocking works
 
@@ -377,7 +377,7 @@ GUI; tracing + tracing-journald; cargo-deny.
    client rejects a tampered bundle and keeps the previous one.
 6. **M4 — GUI and tray (Slint).** *Exit:* every CLI action reachable; no memory when closed.
 7. **M5 — behaviour sensor and release.** Kunai integration; signed CI releases; AUR
-   `phylax` and `phylax-bin`; then a proposal to the CachyOS repositories. *Exit:* sensor
+   `phylax-monitor` and `phylax-monitor-bin`; then a proposal to the CachyOS repositories. *Exit:* sensor
    within 40 MB / 2% over 24 hours; both AUR packages install cleanly in a fresh container.
 
 ## 8. Decisions and open items

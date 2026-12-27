@@ -142,7 +142,7 @@ repositories are trusted. The user is not assumed to read prompts carefully.
 | T32 | T | **Compromised GitHub Action** | Actions pinned to commit SHAs; `permissions: read-all` by default; `persist-credentials: false`; OpenSSF Scorecard weekly | In place |
 | T33 | T, E | **AI agent steered by injected text.** Issue comments, web pages, dependency source or file contents tell a coding agent to weaken a check or add a backdoor | Agents take only owner-labelled `agent-ready` issues; AGENTS.md treats other text as data; agents cannot merge; required checks and owner review on every PR. To add: the PR template flags security-sensitive paths (`.github/`, `deny.toml`, `.gitleaks.toml`, `dist/polkit`, `dist/systemd`, `crates/phylax-bpf`) for line-by-line review | In place, plus one action |
 | T34 | S, T | **Owner account takeover** | Two-factor authentication; ruleset with no bypass; secret scanning and push protection | In place. Signed commits: not required (Accepted until M5) |
-| T35 | S, T | **Tampered or impersonated release.** A fake `phylax-git` on the AUR, or altered release files | Signed CI releases and checksums (M5); claim `phylax`, `phylax-bin` and `phylax-git` on the AUR before announcing; publish the signing key fingerprint in README and SECURITY.md | Planned (M5) |
+| T35 | S, T | **Tampered or impersonated release.** A fake or same-named package on the AUR (an unrelated `phylax-git` replaced a test install through `paru -Syu`, December 2026), or altered release files | Signed CI releases and checksums (M5); our package is `phylax-monitor-git`; claim the release names on the AUR before announcing; publish the signing key fingerprint in README and SECURITY.md | Package renamed; the rest planned (M5) |
 
 ## 5. Owner decisions
 

@@ -7,7 +7,7 @@ Everything that is installed outside the binaries.
 | `systemd/phylaxd.service` | `/usr/lib/systemd/system/phylaxd.service` |
 | `dbus/io.github.stratosp.Phylax1.conf` | `/usr/share/dbus-1/system.d/` (system-bus policy) |
 | `phylax.toml.example` | `/etc/phylax/phylax.toml` (a `backup=` file: local edits survive upgrades) |
-| `PKGBUILD` | `phylax-git` package |
+| `PKGBUILD` | `phylax-monitor-git` package |
 | `tests/` | checks for the files above; run in CI |
 | `ci/package.sh` | builds and checks the package inside an Arch container |
 

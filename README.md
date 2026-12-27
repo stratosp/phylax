@@ -1,4 +1,7 @@
-# Phylax
+# phylax-monitor
+
+The AUR package `phylax-git` is [a different project](https://github.com/jakeb-grant/phylax);
+ours is `phylax-monitor-git` (ADR 0009).
 
 A lightweight persistence monitor for Arch Linux and CachyOS desktops: BlockBlock for Linux.
 

@@ -20,7 +20,7 @@ cd "$build"
 runuser -u builder -- makepkg --noconfirm --nocheck --cleanbuild
 
 echo "--- namcap"
-pkg=$(ls ./phylax-git-[0-9]*.pkg.tar.zst)
+pkg=$(ls ./phylax-monitor-git-[0-9]*.pkg.tar.zst)
 namcap PKGBUILD | tee /tmp/namcap-pkgbuild
 namcap "$pkg" | tee /tmp/namcap-package
 if grep -h ' E: ' /tmp/namcap-pkgbuild /tmp/namcap-package; then
@@ -32,8 +32,8 @@ echo "--- package contents"
 bsdtar -tf "$pkg" | grep -E 'usr/bin|etc/|system|dbus-1'
 pacman -U --noconfirm "$pkg" >/dev/null
 # The example config is a tracked config file: pacman keeps local edits on upgrade.
-pacman -Qii phylax-git | grep -q 'etc/phylax/phylax.toml'
-pacman -Qii phylax-git | grep -E '^(Name|Version)'
+pacman -Qii phylax-monitor-git | grep -q 'etc/phylax/phylax.toml'
+pacman -Qii phylax-monitor-git | grep -E '^(Name|Version)'
 
 echo "--- start the daemon on the system bus and ask it"
 mkdir -p /run/dbus /var/lib/phylax

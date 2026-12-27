@@ -14,9 +14,9 @@ makepkg -si
 ```
 
 It needs `cargo` and `git` (makepkg offers to install them). It builds the latest `main`,
-runs the tests, and installs `phylax-git`. The build takes a few minutes.
+runs the tests, and installs `phylax-monitor-git`. The build takes a few minutes.
 
-- [ ] `makepkg` finished and `pacman -Q phylax-git` prints a version.
+- [ ] `makepkg` finished and `pacman -Q phylax-monitor-git` prints a version.
 - [ ] `/etc/phylax/phylax.toml` exists (`ls -l /etc/phylax/`).
 
 ## 2. Start the daemon
@@ -147,6 +147,6 @@ program names, Flatpak app IDs. Probably redact: your username in paths, IP addr
 
 ```sh
 sudo systemctl disable --now phylaxd
-sudo pacman -Rns phylax-git       # keeps /etc/phylax/phylax.toml.pacsave if you edited it
+sudo pacman -Rns phylax-monitor-git  # keeps /etc/phylax/phylax.toml.pacsave if you edited it
 rm -rf /tmp/phylax-build
 ```
