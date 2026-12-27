@@ -1,7 +1,7 @@
 # Phylax privileged helper, started by D-Bus when a method is called; exits after 60 s idle.
 [Unit]
 Description=Phylax privileged action helper
-Documentation=https://github.com/stratosp/phylax
+Documentation=https://github.com/stratosp/phylax-monitor
 After=dbus.service
 Requires=dbus.socket
 
