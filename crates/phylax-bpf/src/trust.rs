@@ -200,6 +200,11 @@ fn walk_of(record: *mut TaskRecord) -> Walk {
 #[inline(never)]
 fn derive(task: u64, record: *mut TaskRecord) {
     let walk = walk_of(record);
+    // The slot is reused, and copying a state leaves these alone: what an earlier walk on this
+    // CPU found must not count for this one. `flags` and `waiting` are cleared by the caller.
+    store(walk.blamed, 0);
+    store(walk.unmet, 0);
+    store(walk.done, 0);
     let mut at = task;
     for level in 0..MAX_ANCESTORS {
         at = step(at, record, level);
@@ -368,7 +373,7 @@ fn scratch() -> *mut TaskRecord {
     }
 }
 
-/// Sets every field of `state` to zero (unknown, no flags, no culprit).
+/// Sets `state` to unknown, with no flags, culprit or script. Padding keeps what was there.
 #[inline(always)]
 fn clear_state(state: *mut TaskState) {
     // SAFETY: `state` points into a live map value for this program run.

@@ -1245,6 +1245,30 @@ mod tests {
     }
 
     #[test]
+    fn what_one_walk_up_the_parents_found_does_not_colour_the_next() {
+        // T07: the walk keeps its findings in a per-CPU slot, so pin to one CPU. A culprit
+        // found for one process made every later one on that CPU untrusted, with no reason.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            let mut one = rustix::thread::CpuSet::new();
+            one.set(0);
+            rustix::thread::sched_setaffinity(None, &one).unwrap();
+            f.trust(&cp, 0);
+            let copy = |f: &Fixture, to: &str| {
+                succeeded(Command::new(&cp).arg(f.p("u/free")).arg(f.p(to)))
+            };
+            // The parents are not listed yet: this walk finds a culprit.
+            assert!(!copy(f, "w/first"));
+
+            f.trust_ancestors();
+            for (task, _) in f.hooks.task_records().unwrap() {
+                let _ = f.hooks.tasks.remove(&task);
+            }
+            assert!(copy(f, "w/second"), "judged by what an earlier walk found");
+        });
+    }
+
+    #[test]
     fn a_process_that_ran_before_its_program_was_listed_is_judged_again() {
         // T02: after an upgrade the new program can run before it is listed.
         with_fixture(|f| {
