@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use phylax_bpf_abi::{FileId, TaskState, culprit_kind, task_flag, trust};
+use phylax_bpf_abi::{FileId, TaskState, culprit_kind, exec_flag, task_flag, trust};
 
 /// What to bring up to date.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +57,16 @@ pub fn judge_again(state: &TaskState, verified: &HashSet<Identity>) -> bool {
 pub struct Delta {
     /// Identities no package has any more.
     pub remove: Vec<(u32, u64)>,
-    /// Programs of new or changed packages.
+    /// Files to write: those of new or changed packages, and those that lost a name. The
+    /// flags are what all the names of the file add up to.
     pub add: Vec<Program>,
+}
+
+/// The flags of a file known by two names. The kernel sees only the file, not the name it was
+/// run by (hard links: `fish` and `fish_indent`), so another name must never add trust: it is
+/// an interpreter if either name says so, and grants something only if both do.
+fn both_names(a: u32, b: u32) -> u32 {
+    ((a | b) & exec_flag::INTERP) | (a & b & !exec_flag::INTERP)
 }
 
 /// Which programs were listed for which package.
@@ -92,17 +100,26 @@ impl Ledger {
             };
             next.insert(package, (stamp, programs));
         }
-        let kept: HashSet<(u32, u64)> = next
-            .values()
-            .flat_map(|(_, programs)| programs.iter().map(|(id, _)| *id))
-            .collect();
+        let mut kept: HashMap<(u32, u64), u32> = HashMap::new();
+        for &(id, flags) in next.values().flat_map(|(_, programs)| programs) {
+            kept.entry(id)
+                .and_modify(|known| *known = both_names(*known, flags))
+                .or_insert(flags);
+        }
         // What is left in the old ledger was removed or installed again.
-        delta.remove = self
-            .packages
-            .values()
-            .flat_map(|(_, programs)| programs.iter().map(|(id, _)| *id))
-            .filter(|id| !kept.contains(id))
-            .collect();
+        for &(id, flags) in self.packages.values().flat_map(|(_, programs)| programs) {
+            if kept.contains_key(&id) {
+                // Another name keeps the file: its flags may be different without this one.
+                delta.add.push((id, flags));
+            } else {
+                delta.remove.push(id);
+            }
+        }
+        let mut written = HashSet::new();
+        delta.add.retain_mut(|(id, flags)| {
+            *flags = kept[id];
+            written.insert(*id)
+        });
         delta.remove.sort_unstable();
         delta.remove.dedup();
         self.packages = next;
@@ -196,6 +213,61 @@ mod tests {
         let (delta, _) = run(&mut ledger, &[("z", "1", 1, &[10])]);
         assert_eq!(delta.remove, []);
         assert_eq!(delta.add, [id(10)]);
+    }
+
+    /// A package's name, stamp and programs as `(inode, flags)`.
+    type Listed<'a> = (&'a str, u64, &'a [(u64, u32)]);
+
+    /// What changes when these are the installed packages.
+    fn listed(ledger: &mut Ledger, packages: &[Listed<'_>]) -> Delta {
+        let current = packages
+            .iter()
+            .map(|(n, stamp, _)| (package(n, "1"), (0, 0, *stamp)))
+            .collect();
+        ledger.update(current, |p| {
+            let found = packages.iter().find(|c| c.0 == p.0).unwrap();
+            found.2.iter().map(|&(i, f)| ((1, i), f)).collect()
+        })
+    }
+
+    #[test]
+    fn another_name_for_an_interpreter_does_not_make_it_less_of_one() {
+        // T03: `fish`, `fish_indent` and `fish_key_reader` are hard links to one file.
+        let interp = exec_flag::INTERP;
+        for names in [[interp, 0, 0], [0, 0, interp]] {
+            let programs: Vec<(u64, u32)> = names.iter().map(|&f| (10, f)).collect();
+            let delta = listed(&mut Ledger::default(), &[("fish", 1, &programs)]);
+            assert_eq!(delta.add, [((1, 10), interp)]);
+        }
+    }
+
+    #[test]
+    fn what_a_name_grants_counts_only_if_every_name_of_the_file_grants_it() {
+        // T02: a program run under one name must not get what another of its names would.
+        let (terminal, interp) = (exec_flag::TERMINAL, exec_flag::INTERP);
+        let delta = listed(
+            &mut Ledger::default(),
+            &[
+                ("multicall", 1, &[(10, terminal), (10, interp)]),
+                ("twice", 1, &[(20, terminal), (20, terminal)]),
+            ],
+        );
+        assert_eq!(delta.add, [((1, 10), interp), ((1, 20), terminal)]);
+    }
+
+    #[test]
+    fn names_in_other_packages_count_and_stop_counting_when_removed() {
+        let interp = exec_flag::INTERP;
+        let mut ledger = Ledger::default();
+        listed(&mut ledger, &[("shell", 1, &[(10, interp)])]);
+        // Listed later, on its own: what was already known still applies.
+        let delta = listed(
+            &mut ledger,
+            &[("shell", 1, &[(10, interp)]), ("other", 1, &[(10, 0)])],
+        );
+        assert_eq!(delta.add, [((1, 10), interp)]);
+        let delta = listed(&mut ledger, &[("other", 1, &[(10, 0)])]);
+        assert_eq!((delta.add, delta.remove), (vec![((1, 10), 0)], vec![]));
     }
 
     #[test]
