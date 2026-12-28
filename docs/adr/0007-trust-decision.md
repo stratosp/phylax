@@ -425,3 +425,16 @@ write would have been refused, and a root-owned file could have shared a trusted
 4. **Not covered:** on a kernel where btrfs is a module that was not loaded when `phylaxd`
    started, a btrfs file system mounted later is not judged by the kernel programs until
    `phylaxd` restarts. Such a system has no btrfs root or home.
+
+## Addendum (29 December 2026): one file, several names
+
+`trusted_exec` is keyed by the file, but the flags come from its names, and one file can have
+several (hard links: `fish`, `fish_indent`, `fish_key_reader`). The name listed last used to
+win, which dropped `INTERP` from `fish`, so `fish -c` was trusted (T03). The kernel is not told
+which name was used, so the names are now combined:
+
+1. **The file is an interpreter if any of its names is.**
+2. **It gets `TERMINAL`, `BROKER`, `PACMAN` or `TRAMPOLINE` only if every name gives it.** A
+   multi-call binary must not hand one applet's permission to the others. The cost is that a
+   program which also has a hard link under an unrecognised name, such as a versioned one,
+   loses the permission and is judged more strictly.
