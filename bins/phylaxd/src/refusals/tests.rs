@@ -236,6 +236,40 @@ fn what_was_allowed_is_not_an_event() {
 }
 
 #[test]
+fn a_trusted_program_stopped_at_a_critical_file_is_not_called_untrusted() {
+    // Issue #134: the reason is the file, not the program.
+    let critical = |name| {
+        let mut r = audit(name);
+        r.flags = flags::CRITICAL;
+        r.culprit_kind = culprit_kind::NONE;
+        r
+    };
+    let t = Tree::new();
+    let r = critical("sudoers");
+    t.recorder()
+        .record(seen(&r, "/usr/bin/visudo", 1), &places(), 1000);
+    assert_eq!(
+        t.events()[0].record.summary,
+        "Would have been blocked: “/usr/bin/visudo” tried to create \
+         “/etc/systemd/system/sudoers”, which only the package manager may change."
+    );
+
+    let t = Tree::new();
+    let r = critical("sudoers");
+    let unnamed = Seen {
+        record: &r,
+        exec_name: None,
+        attempts: None,
+    };
+    t.recorder().record(unnamed, &places(), 1000);
+    let summary = &t.events()[0].record.summary;
+    assert!(
+        summary.starts_with("Would have been blocked: a trusted program tried to create "),
+        "{summary}"
+    );
+}
+
+#[test]
 fn an_unnamed_program_is_said_to_be_unknown() {
     let t = Tree::new();
     let r = audit("x.service");

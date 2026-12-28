@@ -521,7 +521,7 @@ mod tests {
     use super::super::devs::{Device, Mounts};
     use super::*;
     use phylax_bpf_abi::{
-        FileId, UNLIMITED_USES, culprit_kind, exec_flag, kind, mode, task_flag, tier, trust,
+        FileId, UNLIMITED_USES, culprit_kind, exec_flag, flags, kind, mode, task_flag, tier, trust,
         verdict,
     };
     use std::fs;
@@ -1314,6 +1314,74 @@ mod tests {
             assert!(after.exists());
             drop(orders);
             child.wait().unwrap();
+        });
+    }
+
+    /// Marks `f/watched` critical: only the package manager may write it.
+    fn critical(f: &mut Fixture) {
+        let mut v = val(W_FILE, kind::FILE);
+        v.flags = flags::CRITICAL;
+        f.watch_path(&f.p("f/watched"), v);
+    }
+
+    #[test]
+    fn a_trusted_program_may_not_write_a_critical_file() {
+        // T05, T07, appendix case 11: issue #134.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust_self();
+            f.trust(&cp, 0);
+            critical(f);
+            let (free, target, program) = (f.p("u/free"), f.p("f/watched"), cp.clone());
+            let write = move || succeeded(Command::new(&program).arg(&free).arg(&target));
+
+            assert!(!write());
+            assert_eq!(fs::read(f.p("f/watched")).unwrap(), b"inert");
+            let e = f.first_refusal();
+            assert_blames(&e, &cp, culprit_kind::NONE);
+            assert_eq!(e.flags & flags::CRITICAL, flags::CRITICAL);
+            // It has exited, so only the kernel can still say what it was called.
+            let records = f.hooks.take_records().expect("records are taken once");
+            let name = records.exec_name(e.culprit.dev, e.culprit.ino);
+            assert_eq!(name.as_deref(), cp.to_str());
+            // Other blocked places are as before.
+            assert!(succeeded(
+                Command::new(&cp).arg(f.p("u/free")).arg(f.p("w/fine"))
+            ));
+
+            f.hooks.set_mode(mode::AUDIT).unwrap();
+            Fixture::next_window();
+            let mut records = records;
+            records.drain();
+            assert!(write());
+            let events = records.drain();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.verdict == verdict::AUDIT_WOULD_REFUSE)
+            );
+        });
+    }
+
+    #[test]
+    fn a_package_transaction_may_write_a_critical_file() {
+        // Appendix cases 12 and 14, with a chain that is trusted all the way.
+        with_fixture(|f| {
+            let Some(cp) = bin("cp") else { return };
+            f.trust_self();
+            let pacman = f.p("u/pacman");
+            fs::copy(&cp, &pacman).unwrap();
+            f.trust(&pacman, exec_flag::PACMAN);
+            critical(f);
+            let (free, target, program) = (f.p("u/free"), f.p("f/watched"), pacman.clone());
+            let write = move || succeeded(Command::new(&program).arg(&free).arg(&target));
+
+            assert!(!write(), "no transaction is running");
+            f.hooks.set_pacman_window(true).unwrap();
+            f.hooks.drain_events();
+            assert!(write());
+            let events = f.hooks.drain_events();
+            assert!(events.iter().any(|e| e.verdict == verdict::ALLOWED_PACMAN));
         });
     }
 
