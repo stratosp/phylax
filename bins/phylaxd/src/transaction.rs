@@ -163,11 +163,42 @@ pub fn from_pacman_hook(roots: &Roots, pid: u32, uid: u32) -> bool {
         && roots.var.join("lib/pacman/db.lck").exists()
 }
 
+/// Tells the kernel programs that the window is open. They load on another thread, maybe
+/// after a transaction began, and `BeginTransaction` must not return before they know: so the
+/// state is kept here and written straight to them.
+#[derive(Default)]
+pub struct PacmanGate(Mutex<GateState>);
+
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    switch: Option<Box<dyn FnMut(bool) + Send>>,
+}
+
+impl PacmanGate {
+    /// Opens or closes the window.
+    pub fn set(&self, open: bool) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.open = open;
+        if let Some(switch) = &mut state.switch {
+            switch(open);
+        }
+    }
+
+    /// Hands over the way to tell the programs, and tells them how things stand.
+    pub fn connect(&self, mut switch: impl FnMut(bool) + Send + 'static) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        switch(state.open);
+        state.switch = Some(Box::new(switch));
+    }
+}
+
 /// Opens and closes the window on the monitor, and closes it if nobody does.
 pub struct Window {
     monitor: Arc<Mutex<Monitor>>,
     notices: mpsc::Sender<Notice>,
     refresh: std::sync::mpsc::Sender<Refresh>,
+    gate: Arc<PacmanGate>,
     timeout: Duration,
 }
 
@@ -176,12 +207,14 @@ impl Window {
         monitor: Arc<Mutex<Monitor>>,
         notices: mpsc::Sender<Notice>,
         refresh: std::sync::mpsc::Sender<Refresh>,
+        gate: Arc<PacmanGate>,
         timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
             monitor,
             notices,
             refresh,
+            gate,
             timeout,
         })
     }
@@ -205,6 +238,7 @@ impl Window {
     /// Opens a window. Must be called inside the runtime.
     pub fn begin(self: &Arc<Self>, now: u64) -> Result<(), String> {
         let (id, found) = self.with(|m| m.begin(now))?;
+        self.gate.set(true);
         self.announce(found);
         info!("pacman transaction window opened");
         self.expire_after(id, self.timeout);
@@ -213,6 +247,8 @@ impl Window {
 
     /// Closes the window. False if none was open.
     pub fn end(&self, now: u64) -> bool {
+        // Closed first, whatever the monitor says.
+        self.gate.set(false);
         match self.with(|m| m.end(now)) {
             Some(found) => {
                 self.announce(found);
@@ -231,6 +267,7 @@ impl Window {
             tokio::time::sleep(delay).await;
             let now = crate::now();
             if let Some(found) = window.with(|m| m.expire(id, now)) {
+                window.gate.set(false);
                 warn!("pacman transaction window timed out; judging what changed as usual");
                 window.announce(found);
                 window.refresh(Refresh::All);
@@ -241,6 +278,7 @@ impl Window {
     /// The window a restart found open, with the time it has left.
     pub fn resume(self: &Arc<Self>, now: u64) {
         if let Some((id, opened)) = self.with(|m| m.open_window()) {
+            self.gate.set(true);
             let left = (opened + self.timeout.as_secs()).saturating_sub(now);
             self.expire_after(id, Duration::from_secs(left));
         }
@@ -250,6 +288,7 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use phylax_core::config::Watch;
 
     /// A fake `/proc` and `/var`: process 30 is the caller, 20 its parent.
     fn proc_tree(tag: &str, parent: &str, parent_uid: u32, locked: bool) -> Roots {
@@ -271,6 +310,64 @@ mod tests {
             fs::write(roots.var.join("lib/pacman/db.lck"), "").unwrap();
         }
         roots
+    }
+
+    /// What the kernel programs were told, in order.
+    fn recorder() -> (Arc<Mutex<Vec<bool>>>, impl FnMut(bool) + Send) {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let writer = told.clone();
+        (told, move |open| writer.lock().unwrap().push(open))
+    }
+
+    fn window(tag: &str, timeout: Duration) -> (Arc<Window>, Arc<Mutex<Vec<bool>>>) {
+        let dir = std::env::temp_dir().join(format!("phylax-window-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let roots = Roots::under(&dir);
+        fs::create_dir_all(roots.etc.clone()).unwrap();
+        fs::write(roots.etc.join("passwd"), "root:x:0:0::/root:/bin/sh\n").unwrap();
+        fs::create_dir_all(roots.var.join("lib/pacman/local")).unwrap();
+        fs::create_dir_all(dir.join("state")).unwrap();
+        let (monitor, _) = Monitor::new(&roots, &Watch::default(), &dir.join("state")).unwrap();
+        let gate = Arc::new(PacmanGate::default());
+        let (told, switch) = recorder();
+        gate.connect(switch);
+        let (notices, _) = mpsc::channel(8);
+        let (refresh, _) = std::sync::mpsc::channel();
+        let window = Window::new(
+            Arc::new(Mutex::new(monitor)),
+            notices,
+            refresh,
+            gate,
+            timeout,
+        );
+        (window, told)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_kernel_is_told_before_begin_returns_and_again_at_the_end() {
+        // T09: issue #131.
+        let (window, told) = window("end", Duration::from_secs(600));
+        window.begin(100).unwrap();
+        assert_eq!(*told.lock().unwrap(), [false, true]);
+        assert!(window.end(101));
+        assert_eq!(*told.lock().unwrap(), [false, true, false]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_window_nobody_closes_is_closed_in_the_kernel_too() {
+        let (window, told) = window("timeout", Duration::from_secs(600));
+        window.begin(100).unwrap();
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        assert_eq!(told.lock().unwrap().last(), Some(&false));
+    }
+
+    #[test]
+    fn programs_loaded_during_a_transaction_learn_that_it_is_open() {
+        let gate = PacmanGate::default();
+        gate.set(true);
+        let (told, switch) = recorder();
+        gate.connect(switch);
+        assert_eq!(*told.lock().unwrap(), [true]);
     }
 
     #[test]
