@@ -524,11 +524,10 @@ pub fn on_check(bprm: u64) {
         taint(next, culprit_kind::EXECUTABLE, &raw const image.id);
         return;
     }
-    // Whatever can be blamed is named now; at a write it may have exited. In the second stage
-    // of a script `filename` still names the script, and `interp` names this image.
-    if !image.trusted || image.flags & exec_flag::INTERP != 0 {
-        remember_name(&raw const image.id, if later_stage { interp } else { filename });
-    }
+    // Whatever may be named in an event is named now; at a write it may have exited. That is
+    // any program: a trusted one is stopped at a critical file. In the second stage of a
+    // script `filename` still names the script, and `interp` names this image.
+    remember_name(&raw const image.id, if later_stage { interp } else { filename });
     let mut magic = [0u8; 2];
     // SAFETY: the helper copies `magic.len()` bytes from the kernel's `bprm->buf`; a bad
     // address is an `Err`.
@@ -640,8 +639,11 @@ pub fn on_ptrace(child: u64, mode: u32) {
 /// How a write by the current task stands, for the decision. The low byte is the answer
 /// ([`ALLOW_TRUSTED`], [`ALLOW_PACMAN`] or zero for "not allowed by trust"), the next byte the
 /// `culprit_kind` to report. `culprit` is filled in when the answer is not [`ALLOW_TRUSTED`].
+///
+/// A `critical` location is for the package manager alone: there a trusted chain is not enough.
+/// Refusing it reports the writing program with [`culprit_kind::NONE`], which nothing else does.
 #[inline(never)]
-pub fn standing(task: u64, pacman_window: bool, culprit: &mut FileId) -> u32 {
+pub fn standing(task: u64, pacman_window: bool, critical: bool, culprit: &mut FileId) -> u32 {
     let record: *const TaskRecord = match TASKS.get_ptr(&task) {
         Some(found) => found,
         None => core::ptr::null(),
@@ -673,15 +675,20 @@ pub fn standing(task: u64, pacman_window: bool, culprit: &mut FileId) -> u32 {
         chain = trust::UNTRUSTED;
     }
     // Kernel threads have no address space and are trusted (ADR 0007 section 3).
-    if chain == trust::UNKNOWN && ptr_field(task, &off::OFF_TASK_STRUCT_MM) == Some(0) {
+    let kernel_thread = ptr_field(task, &off::OFF_TASK_STRUCT_MM) == Some(0);
+    if chain == trust::UNKNOWN && kernel_thread {
         chain = trust::TRUSTED;
     }
-    if chain == trust::TRUSTED {
+    if chain == trust::TRUSTED && (!critical || kernel_thread) {
         return ALLOW_TRUSTED;
     }
     if pacman_window && flags & task_flag::PACMAN != 0 && flags & task_flag::TAINTED == 0 {
         *culprit = kread::current_exe(task);
         return ALLOW_PACMAN | (u32::from(culprit_kind::EXECUTABLE) << 8);
+    }
+    if chain == trust::TRUSTED {
+        *culprit = kread::current_exe(task);
+        return u32::from(culprit_kind::NONE) << 8;
     }
     // SAFETY: `owner` points into a live map value for this program run.
     let recorded = unsafe { (*owner).culprit_kind };

@@ -19,8 +19,8 @@ use aya_ebpf::helpers::{
 };
 use phylax_bpf_abi::{
     AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, EPERM, Event, MAX_DEPTH, MissingKey, NAME_HASH_INIT,
-    NAME_MAX_BYTES, RecentKey, RecentVal, UNLIMITED_USES, WatchKey, WatchVal, kind, mode, name_hash_finish,
-    name_hash_step, tier, verdict,
+    NAME_MAX_BYTES, RecentKey, RecentVal, UNLIMITED_USES, WatchKey, WatchVal, flags, kind, mode,
+    name_hash_finish, name_hash_step, tier, verdict,
 };
 
 use crate::kread::{Identity, dentry_inode, identity, ptr_field, u32_at};
@@ -233,7 +233,8 @@ pub fn decide(hook: u8, hit: &Hit, dentry: u64) -> i32 {
     let task = trust::current_task();
     let mut culprit = phylax_bpf_abi::FileId::default();
     let window = matches!(CONFIG.get(CFG_PACMAN), Some(open) if *open != 0);
-    let standing = trust::standing(task, window, &mut culprit);
+    let critical = hit.val.flags & flags::CRITICAL != 0;
+    let standing = trust::standing(task, window, critical, &mut culprit);
     let allowed = standing & 0xff;
     let ckind = (standing >> 8) as u8;
     if allowed == trust::ALLOW_TRUSTED {

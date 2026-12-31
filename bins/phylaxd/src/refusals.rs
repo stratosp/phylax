@@ -145,6 +145,13 @@ fn verb(hook_id: u8) -> &'static str {
 
 /// Who did it, in words. The path is the program's own choice, so it is quoted (T20).
 fn who(name: Option<&str>, package: Option<&str>, kind: u8) -> String {
+    // No culprit: a trusted program, stopped because of what it tried to change.
+    if kind == culprit_kind::NONE {
+        return name.map_or_else(
+            || "a trusted program".to_owned(),
+            |name| format!("“{}”", sanitise_for_display(name)),
+        );
+    }
     let Some(name) = name else {
         return "a program that could not be identified".to_owned();
     };
@@ -363,10 +370,15 @@ impl Recorder {
         let (path, kind) = (key.0.clone(), key.2);
         let package = program.as_deref().and_then(|p| self.package_of(p));
         let sentence = format!(
-            "{} tried to {} “{}”.",
+            "{} tried to {} “{}”{}.",
             who(program.as_deref(), package.as_deref(), record.culprit_kind),
             verb(record.hook),
-            sanitise_for_display(&path)
+            sanitise_for_display(&path),
+            if record.culprit_kind == culprit_kind::NONE {
+                ", which only the package manager may change"
+            } else {
+                ""
+            }
         );
         let critical = record.flags & flags::CRITICAL != 0;
         let severity = match (kind == BLOCKED, critical) {

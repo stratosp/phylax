@@ -40,7 +40,7 @@ pub static RECENT: LruHashMap<RecentKey, RecentVal> = LruHashMap::with_max_entri
 #[map]
 pub static EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
-/// The path each program that may be blamed was started by, by device and inode, so that an
+/// The path each program was last started by, by device and inode, so that an
 /// event can name it even after it has exited.
 #[map]
 pub static EXEC_NAMES: LruHashMap<ExecKey, [u8; EXEC_NAME_BYTES]> =
