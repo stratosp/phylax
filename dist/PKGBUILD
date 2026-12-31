@@ -11,7 +11,7 @@ pkgdesc='Persistence monitor and security posture checks for Arch Linux and Cach
 arch=('x86_64' 'aarch64')
 url='https://github.com/stratosp/phylax-monitor'
 license=('GPL-3.0-or-later')
-depends=('polkit' 'dbus' 'gcc-libs' 'glibc' 'systemd')
+depends=('polkit' 'dbus' 'libgcc' 'glibc' 'systemd')
 # bpf-linker and rust-src build the kernel-side BPF object (crates/phylax-bpf/README.md).
 makedepends=('bpf-linker' 'cargo' 'git' 'rust-src')
 provides=("${pkgname%-git}")
