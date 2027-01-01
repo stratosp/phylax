@@ -52,6 +52,11 @@ fn only_what_was_installed_since_the_start_is_named() {
     }
     add(&log, &line("ALPM-SCRIPTLET", "installed nothing (1)"));
     add(&log, &line("PACMAN", "installed nothing (1)"));
+    // What a script prints is not pacman speaking.
+    add(
+        &log,
+        &line("ALPM-SCRIPTLET", "x] [ALPM] installed nothing (1)"),
+    );
     assert_eq!(tail.installed(), ["fzf", "systemd", "vim", "zsh"]);
     assert_eq!(tail.installed(), Vec::<String>::new());
 }

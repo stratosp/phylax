@@ -68,7 +68,9 @@ fn read_from(path: &Path, offset: &mut u64) -> std::io::Result<Vec<u8>> {
 
 /// The package a line such as `[…] [ALPM] upgraded systemd (262-1 -> 263-1)` installed.
 fn name_in(line: &str) -> Option<&str> {
-    let (_, message) = line.split_once("] [ALPM] ")?;
+    // Only the source right after the time counts: script output is logged as text after it.
+    let (_, entry) = line.split_once("] ")?;
+    let message = entry.strip_prefix("[ALPM] ")?;
     let (verb, rest) = message.split_once(' ')?;
     if !matches!(
         verb,
