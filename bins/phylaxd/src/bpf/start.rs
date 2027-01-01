@@ -7,7 +7,7 @@
 //!
 //! Afterwards [`Protection::refresh`] keeps the maps true (see [`super::refresh`]).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,8 @@ use tracing::{info, warn};
 use super::devs::Mounts;
 use super::hooks::Records;
 use super::hooks::{Hooks, load};
-use super::refresh::{Ledger, Refresh, gone};
+use super::installed::{LogTail, from_repositories};
+use super::refresh::{Identity, Ledger, Program, Refresh, both_names, gone};
 use super::watchmap::{self, Plan};
 use crate::refusals::Locations;
 
@@ -56,11 +57,16 @@ pub struct Protection {
     plan: Plan,
     /// What the trusted set holds.
     ledger: Ledger,
+    /// What pacman has logged since the trusted set was last brought up to date.
+    log: LogTail,
     /// Paths already reported as not fully covered.
     reported: BTreeSet<String>,
     /// Where the watched identities are, shared with the recorder.
     places: Arc<Mutex<Locations>>,
 }
+
+/// pacman's log, under `/var`.
+pub const PACMAN_LOG: &str = "log/pacman.log";
 
 /// Loads the programs, fills the watch maps and the trusted set, and only then attaches in
 /// audit mode. Processes already running get their trust from the kernel programs, by their
@@ -90,6 +96,7 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protecti
         state_dir: state_dir.to_owned(),
         plan: Plan::default(),
         ledger: Ledger::default(),
+        log: LogTail::new(roots.var.join(PACMAN_LOG)),
         reported: BTreeSet::new(),
         places: Arc::default(),
     };
@@ -133,9 +140,12 @@ impl Protection {
         if let Err(e) = self.refresh_watch() {
             warn!("cannot refresh what is watched: {e}");
         }
-        if what == Refresh::All
-            && let Err(e) = self.refresh_trusted()
-        {
+        let trusted = match what {
+            Refresh::Watch => Ok(()),
+            Refresh::Installed => self.trust_installed(),
+            Refresh::All => self.refresh_trusted(),
+        };
+        if let Err(e) = trusted {
             warn!("cannot refresh the trusted programs: {e}");
         }
     }
@@ -230,26 +240,10 @@ impl Protection {
                 name: name.clone(),
                 version: version.clone(),
             };
-            verifier
-                .trusted_programs(&package)
-                .into_iter()
-                .filter_map(|program| {
-                    let on_disk = roots
-                        .root
-                        .join(program.strip_prefix("/").unwrap_or(&program));
-                    let meta = fs::metadata(&on_disk).ok()?;
-                    let dev = mounts.device(&on_disk, meta.dev())?.id;
-                    now_verified.insert((
-                        dev,
-                        meta.ino(),
-                        meta.ctime(),
-                        u32::try_from(meta.ctime_nsec()).ok()?,
-                        meta.len(),
-                    ));
-                    Some(((dev, meta.ino()), flags_of(&program)))
-                })
-                .collect()
+            programs_of(roots, &mounts, &verifier, &package, &mut now_verified)
         });
+        // Everything logged so far is covered by this.
+        self.log.skip_to_end();
         for (dev, ino) in &delta.remove {
             let _ = self.hooks.untrust_exec(*dev, *ino);
         }
@@ -265,15 +259,100 @@ impl Protection {
             delta.add.len(),
             delta.remove.len()
         );
-        // Processes that ran a new program before it was listed (systemd, after its own
-        // upgrade) are judged again. At start-up there are no records yet.
-        match self.hooks.rejudge(&now_verified) {
+        self.rejudge(&now_verified);
+        Ok(())
+    }
+
+    /// While a transaction is open, lists the programs of the repository packages pacman has
+    /// just installed, so that one that runs before the end (systemd, re-executing itself)
+    /// counts as what it is. Only adds: the end of the transaction settles the rest.
+    ///
+    /// # Errors
+    /// One line saying what could not be read.
+    fn trust_installed(&mut self) -> Result<(), String> {
+        let names = self.log.installed();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let options = Options {
+            cache: Some(self.state_dir.join("trustindex.bin")),
+            ..Options::default()
+        };
+        let index = PackageIndex::open_with(&self.roots, &options).map_err(|e| e.to_string())?;
+        let sync = SyncDatabases::load(&self.roots).map_err(|e| e.to_string())?;
+        let mounts = Mounts::read(&self.roots.proc)
+            .map_err(|e| format!("cannot read the mount table: {e}"))?;
+        let verifier = Verifier::new(&self.roots, &index);
+        let installed = index
+            .packages()
+            .iter()
+            .map(|p| (p.name.as_str(), p.version.as_str()));
+        let packages = from_repositories(&names, installed, &sync);
+        let mut now_verified = HashSet::new();
+        let mut listed: BTreeMap<(u32, u64), u32> = BTreeMap::new();
+        for package in &packages {
+            let programs = programs_of(&self.roots, &mounts, &verifier, package, &mut now_verified);
+            for (id, flags) in programs {
+                listed
+                    .entry(id)
+                    .and_modify(|known| *known = both_names(*known, flags))
+                    .or_insert(flags);
+            }
+        }
+        for ((dev, ino), flags) in &listed {
+            self.hooks
+                .trust_exec(*dev, *ino, *flags, 0)
+                .map_err(|e| format!("the trusted set is full or cannot be written: {e}"))?;
+        }
+        if !listed.is_empty() {
+            info!(
+                "{} programs of just-installed packages listed",
+                listed.len()
+            );
+        }
+        self.rejudge(&now_verified);
+        Ok(())
+    }
+
+    /// Processes that ran a new program before it was listed are judged again. At start-up
+    /// there are no records yet.
+    fn rejudge(&mut self, now_verified: &HashSet<Identity>) {
+        match self.hooks.rejudge(now_verified) {
             Ok(0) => {}
             Ok(n) => info!("{n} processes will be judged again: their program is now verified"),
             Err(e) => warn!("cannot judge processes again: {e}"),
         }
-        Ok(())
     }
+}
+
+/// The programs of `package` that may be trusted, with their kernel flags. Their identities
+/// are added to `seen`.
+fn programs_of(
+    roots: &Roots,
+    mounts: &Mounts,
+    verifier: &Verifier<'_>,
+    package: &PackageRef,
+    seen: &mut HashSet<Identity>,
+) -> Vec<Program> {
+    verifier
+        .trusted_programs(package)
+        .into_iter()
+        .filter_map(|program| {
+            let on_disk = roots
+                .root
+                .join(program.strip_prefix("/").unwrap_or(&program));
+            let meta = fs::metadata(&on_disk).ok()?;
+            let dev = mounts.device(&on_disk, meta.dev())?.id;
+            seen.insert((
+                dev,
+                meta.ino(),
+                meta.ctime(),
+                u32::try_from(meta.ctime_nsec()).ok()?,
+                meta.len(),
+            ));
+            Some(((dev, meta.ino()), flags_of(&program)))
+        })
+        .collect()
 }
 
 /// The kernel flags for a program, from its file name.
@@ -291,6 +370,19 @@ fn flags_of(program: &Path) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::{ChildStdin, Command, Stdio};
+
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use sha2::{Digest as _, Sha256};
+
+    use phylax_bpf_abi::{TaskState, task_flag, trust};
+
+    use super::super::hooks::tests::{BTF, SERIAL, object_path, skip_reason};
+    use super::super::seed::start_ticks_of;
     use super::*;
 
     struct Tree(PathBuf);
@@ -323,5 +415,176 @@ mod tests {
         assert_eq!(flags_of(Path::new("/usr/bin/bash")), exec_flag::INTERP);
         assert_eq!(flags_of(Path::new("/usr/bin/env")), exec_flag::TRAMPOLINE);
         assert_eq!(flags_of(Path::new("/usr/bin/cp")), 0);
+    }
+
+    /// An uncompressed tar with one empty member: the reader takes names from the paths.
+    fn sync_database(member: &str) -> Vec<u8> {
+        let mut header = [0_u8; 512];
+        header[..member.len()].copy_from_slice(member.as_bytes());
+        header[124..135].copy_from_slice(b"00000000000");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        [&header[..], &[0; 1024]].concat()
+    }
+
+    /// Installs `systemd` at `version`, owning `usr/bin/manager` with these bytes, as pacman
+    /// does: the program, then the record.
+    fn install_manager(root: &Path, version: &str, bytes: &[u8]) {
+        let local = root.join("var/lib/pacman/local");
+        let _ = fs::remove_dir_all(&local);
+        let program = root.join("usr/bin/manager");
+        // A new file, not a change to the one that may be running.
+        let _ = fs::remove_file(&program);
+        fs::write(&program, bytes).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = local.join(format!("systemd-{version}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut mtree = GzEncoder::new(Vec::new(), Compression::fast());
+        let hash = Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |mut out, b| {
+                let _ = write!(out, "{b:02x}");
+                out
+            });
+        writeln!(
+            mtree,
+            "#mtree\n./usr/bin/manager type=file uid=0 gid=0 mode=755 size={} sha256digest={hash}",
+            bytes.len()
+        )
+        .unwrap();
+        fs::write(dir.join("mtree"), mtree.finish().unwrap()).unwrap();
+        fs::write(
+            dir.join("desc"),
+            format!("%NAME%\nsystemd\n\n%VERSION%\n{version}\n\n%VALIDATION%\npgp\n\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("files"), "%FILES%\nusr/bin/manager\n").unwrap();
+    }
+
+    /// Lists the program of this process and of every parent of it.
+    fn trust_ancestors(hooks: &mut Hooks, roots: &Roots) {
+        let mut pid = std::process::id();
+        while pid > 0 {
+            let exe = fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+            let meta = fs::metadata(&exe).unwrap();
+            let dev = Mounts::read(&roots.proc)
+                .unwrap()
+                .device(&exe, meta.dev())
+                .unwrap()
+                .id;
+            hooks.trust_exec(dev, meta.ino(), 0, 0).unwrap();
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let after_name = &stat[stat.rfind(')').unwrap() + 2..];
+            pid = after_name.split(' ').nth(1).unwrap().parse().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_upgraded_program_is_not_refused_once_pacman_has_logged_it() {
+        // T07, T10: issue #137. Privileged, as the tests in `hooks` are.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(why) = skip_reason() {
+            assert!(
+                std::env::var_os("PHYLAX_REQUIRE_BPF").is_none(),
+                "PHYLAX_REQUIRE_BPF is set but: {why}"
+            );
+            eprintln!("skipping: {why}");
+            return;
+        }
+        let tree = Tree(
+            std::env::var_os("PHYLAX_TEST_DIR")
+                .map_or_else(std::env::temp_dir, PathBuf::from)
+                .join(format!("phylax-upgrade-{}", std::process::id())),
+        );
+        let root = tree.0.clone();
+        let _ = fs::remove_dir_all(&root);
+        for dir in [
+            "etc/profile.d",
+            "usr/bin",
+            "var/lib/pacman/sync",
+            "var/log",
+            "state",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("etc/passwd"), "root:x:0:0::/root:/bin/sh\n").unwrap();
+        fs::write(root.join("etc/pacman.conf"), "[options]\n[core]\n").unwrap();
+        fs::write(
+            root.join("var/lib/pacman/sync/core.db"),
+            sync_database("systemd-2-1/desc"),
+        )
+        .unwrap();
+        let shell = fs::read("/bin/sh").unwrap();
+        install_manager(&root, "1-1", &shell);
+        let mut roots = Roots::under(&root);
+        roots.proc = "/proc".into();
+
+        let mut protection = Protection {
+            hooks: load(&object_path(), Path::new(BTF)).unwrap(),
+            roots: roots.clone(),
+            watch: Watch::default(),
+            state_dir: root.join("state"),
+            plan: Plan::default(),
+            ledger: Ledger::default(),
+            log: LogTail::new(roots.var.join(PACMAN_LOG)),
+            reported: BTreeSet::new(),
+            places: Arc::default(),
+        };
+        protection.refresh_watch().unwrap();
+        protection.refresh_trusted().unwrap();
+        // This process counts as a login session, which the program it starts inherits. Its
+        // program and its parents' are listed too: judging again reads what each one runs.
+        trust_ancestors(&mut protection.hooks, &roots);
+        let pid = std::process::id();
+        let ticks = start_ticks_of(Path::new("/proc"), pid).unwrap();
+        let session = TaskState {
+            trust: trust::TRUSTED,
+            flags: task_flag::TERMINAL,
+            ..TaskState::default()
+        };
+        protection.hooks.seed_task(pid, ticks, session).unwrap();
+        protection.hooks.set_mode(mode::ENFORCE).unwrap();
+        protection.hooks.attach().unwrap();
+        let mut window = protection.hooks.pacman_switch();
+
+        let manager = root.join("usr/bin/manager");
+        let mut child = Command::new(&manager)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut orders = child.stdin.take().unwrap();
+        let mut answers = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut write = |orders: &mut ChildStdin, name: &str| {
+            let path = root.join("etc/profile.d").join(name);
+            writeln!(orders, "echo > {}; echo done", path.display()).unwrap();
+            answers.next().unwrap().unwrap();
+            path.exists()
+        };
+        assert!(write(&mut orders, "before"), "the old program is trusted");
+
+        window(true);
+        install_manager(&root, "2-1", &[&shell[..], b"new"].concat());
+        writeln!(orders, "exec {}", manager.display()).unwrap();
+        // The shell must not read the next order before it has run itself again.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(!write(&mut orders, "early"), "not listed yet");
+
+        fs::write(
+            root.join("var/log/pacman.log"),
+            "[2027-01-01T08:32:21+0000] [ALPM] upgraded systemd (1-1 -> 2-1)\n",
+        )
+        .unwrap();
+        protection.refresh(Refresh::Installed);
+        let allowed = write(&mut orders, "listed");
+        // Open the gate before anything can fail.
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        drop(orders);
+        child.wait().unwrap();
+        assert!(allowed, "the upgraded program counts as what it is");
     }
 }

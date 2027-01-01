@@ -513,7 +513,7 @@ pub const COUNT_SUPPRESSED: u32 = 1;
 pub const COUNT_JUDGED: u32 = 2;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     //! Privileged tests: they load the real object into the kernel, so they need root, the `bpf`
     //! LSM and a built object (`crates/phylax-bpf/build.sh`). Without those they skip, unless
     //! `PHYLAX_REQUIRE_BPF=1` turns a skip into a failure. They deliberately read the host's
@@ -533,11 +533,11 @@ mod tests {
     use std::sync::Mutex;
 
     /// One object in the kernel at a time: the tests share the maps' name space.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    pub(in super::super) static SERIAL: Mutex<()> = Mutex::new(());
 
-    const BTF: &str = "/sys/kernel/btf/vmlinux";
+    pub(in super::super) const BTF: &str = "/sys/kernel/btf/vmlinux";
 
-    fn object_path() -> PathBuf {
+    pub(in super::super) fn object_path() -> PathBuf {
         std::env::var_os("PHYLAX_BPF_OBJECT").map_or_else(
             || {
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -547,7 +547,7 @@ mod tests {
         )
     }
 
-    fn skip_reason() -> Option<String> {
+    pub(in super::super) fn skip_reason() -> Option<String> {
         if !Path::new(BTF).exists() {
             return Some("no kernel BTF".into());
         }

@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use phylax_bpf_abi::{FileId, TaskState, culprit_kind, exec_flag, task_flag, trust};
 
 /// What to bring up to date.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refresh {
     /// Watched files or folders may have changed.
     Watch,
+    /// pacman may have installed a package, with the window still open (issue #137).
+    Installed,
     /// Packages may have changed, and with them watched files.
     All,
 }
@@ -65,7 +67,7 @@ pub struct Delta {
 /// The flags of a file known by two names. The kernel sees only the file, not the name it was
 /// run by (hard links: `fish` and `fish_indent`), so another name must never add trust: it is
 /// an interpreter if either name says so, and grants something only if both do.
-fn both_names(a: u32, b: u32) -> u32 {
+pub(super) fn both_names(a: u32, b: u32) -> u32 {
     ((a | b) & exec_flag::INTERP) | (a & b & !exec_flag::INTERP)
 }
 
