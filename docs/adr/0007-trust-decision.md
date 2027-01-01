@@ -438,3 +438,26 @@ which name was used, so the names are now combined:
    multi-call binary must not hand one applet's permission to the others. The cost is that a
    program which also has a hard link under an unrecognised name, such as a versioned one,
    loses the permission and is judged more strictly.
+
+## Addendum (1 January 2027): listing programs as pacman installs them (#137)
+
+Judging again after the refresh (the addendum for #68) repairs a record only once the window has
+closed. In enforce mode an upgraded program that runs before then is refused; systemd re-executes
+itself from its install script. While a window is open, `phylaxd` therefore watches
+`/var/log/pacman.log`. pacman writes a package's files, then its record, then its log line, and
+only then runs its install script. On each line saying a package was installed, its programs are
+checked and listed exactly as at the end of a transaction: a repository package, each file still
+as recorded (T10). Processes already running one of them are judged again.
+
+The log is only a hint. A line that lies makes `phylaxd` check an installed package, nothing
+more. Early listing only adds; the refresh at the end settles removals.
+
+Limits: nothing makes pacman wait, so a program that runs and writes within the few
+milliseconds before it is listed is still refused once. A program a later step replaces is
+listed again at the end. A custom `LogFile` in `pacman.conf` is not followed: upgrades are then
+listed only at the end.
+
+Rejected: trusting, in the kernel, whatever pacman writes during a window (new rules and no
+signature check), and pausing blocking during repository updates (malware already present could
+wait for one, T09).
+

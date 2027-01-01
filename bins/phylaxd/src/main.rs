@@ -23,7 +23,7 @@ use clap::Parser;
 use phylax_core::config::{Config, Watch};
 use phylax_core::roots::Roots;
 use phylax_dbus::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, PROTECTION_AUDIT, PROTECTION_FALLBACK};
-use phylax_sensors::watch::{Options, Watcher};
+use phylax_sensors::watch::{Options, Scope, Target, Watcher};
 use phylax_store::Store;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
@@ -117,6 +117,7 @@ fn run(args: Args) -> Result<(), String> {
     let timeout =
         Duration::from_secs(60 * u64::from(config.transaction.timeout_minutes.clamp(1, 120)));
     let gate = Arc::new(PacmanGate::default());
+    let installed_tx = refresh_tx.clone();
     let window_setup = monitor.as_ref().map(|p| {
         let monitor = p.monitor.clone();
         (
@@ -158,7 +159,7 @@ fn run(args: Args) -> Result<(), String> {
                 &protection_tx,
                 &refresh_rx,
                 announce,
-                &gate,
+                (&gate, installed_tx),
             );
         });
     }
@@ -189,8 +190,9 @@ fn protect(
     out: &mpsc::Sender<(&'static str, String)>,
     asked: &RefreshReceiver<Refresh>,
     announce: mpsc::Sender<Notice>,
-    gate: &PacmanGate,
+    window: (&Arc<PacmanGate>, RefreshSender<Refresh>),
 ) {
+    let (gate, installed) = window;
     let mut protection = match bpf::start::attach(roots, watch, state_dir) {
         Ok(protection) => protection,
         Err(reason) => {
@@ -204,17 +206,41 @@ fn protect(
         warn!("what would be blocked is not recorded: {e}");
     }
     gate.connect(protection.pacman_switch());
+    // Kept for as long as requests are served.
+    let _log = follow_pacman_log(roots, gate, installed)
+        .map_err(|e| warn!("programs installed by an update are listed only at its end: {e}"))
+        .ok();
     let reason = "the kernel programs are recording; nothing is blocked".to_owned();
     let _ = out.blocking_send((PROTECTION_AUDIT, reason));
     while let Ok(mut what) = asked.recv() {
         // Several requests that arrived meanwhile are one piece of work.
         for more in asked.try_iter() {
-            if more == Refresh::All {
-                what = Refresh::All;
-            }
+            what = what.max(more);
         }
         protection.refresh(what);
     }
+}
+
+/// Asks for the programs of just-installed packages each time pacman writes to its log during
+/// a transaction (issue #137). The wait is short: a package's install script runs right after
+/// its log line.
+fn follow_pacman_log(
+    roots: &Roots,
+    gate: &Arc<PacmanGate>,
+    refresh: RefreshSender<Refresh>,
+) -> std::io::Result<Watcher> {
+    let log = Target::new(roots.var.join(bpf::start::PACMAN_LOG), Scope::File);
+    let options = Options {
+        debounce: Duration::from_millis(5),
+        max_age: Duration::from_millis(20),
+        ..Options::default()
+    };
+    let gate = gate.clone();
+    Watcher::start(vec![log], options, move |_| {
+        if gate.is_open() {
+            let _ = refresh.send(Refresh::Installed);
+        }
+    })
 }
 
 /// Starts the thread that turns what the programs report into events: recording reads files

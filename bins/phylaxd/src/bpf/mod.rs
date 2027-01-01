@@ -13,6 +13,7 @@ pub mod args;
 pub mod btf;
 pub mod devs;
 pub mod hooks;
+pub mod installed;
 pub mod offsets;
 pub mod refresh;
 pub mod seed;

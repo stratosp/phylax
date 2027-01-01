@@ -185,6 +185,11 @@ impl PacmanGate {
         }
     }
 
+    /// Whether the window is open.
+    pub fn is_open(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).open
+    }
+
     /// Hands over the way to tell the programs, and tells them how things stand.
     pub fn connect(&self, mut switch: impl FnMut(bool) + Send + 'static) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -365,6 +370,7 @@ mod tests {
     fn programs_loaded_during_a_transaction_learn_that_it_is_open() {
         let gate = PacmanGate::default();
         gate.set(true);
+        assert!(gate.is_open());
         let (told, switch) = recorder();
         gate.connect(switch);
         assert_eq!(*told.lock().unwrap(), [true]);
