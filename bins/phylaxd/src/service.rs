@@ -157,8 +157,8 @@ impl Service {
         }
     }
 
-    /// `phylax-actiond` has changed the allow rules. Answering acknowledges it. Rules are
-    /// read from the database when they are needed, so there is nothing cached to drop.
+    /// `phylax-actiond` has changed the allow rules. Answering acknowledges it; the rules are
+    /// loaded into the kernel by the refresh asked for here.
     async fn reload(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -178,7 +178,7 @@ impl Service {
         if header.sender().map(zbus::names::UniqueName::as_str) != Some(owner.as_str()) {
             return Err(refused());
         }
-        // It may have put a file back, which gives it a new identity.
+        // It may have added an approval, or put a file back, which gives it a new identity.
         if let Some(window) = &self.window {
             window.refresh(Refresh::Watch);
         }

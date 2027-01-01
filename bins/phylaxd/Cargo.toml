@@ -19,7 +19,7 @@ phylax-pkgtrust.workspace = true
 phylax-posture.workspace = true
 phylax-sensors.workspace = true
 phylax-store.workspace = true
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "time"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time", "signal", "macros", "sync"] }
 tracing = "0.1"

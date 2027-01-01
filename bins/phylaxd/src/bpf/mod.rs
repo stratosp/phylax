@@ -16,6 +16,7 @@ pub mod hooks;
 pub mod installed;
 pub mod offsets;
 pub mod refresh;
+pub mod rules;
 pub mod seed;
 pub mod start;
 pub mod watchmap;

@@ -293,3 +293,16 @@ async fn repeated_requests_share_one_prompt() {
         assert_eq!((a.is_ok(), b.is_ok()), (answer, answer));
     }
 }
+
+#[tokio::test]
+async fn an_interpreter_is_only_allowed_once() {
+    // T06: it runs whatever script it is given.
+    let t = Tree::new();
+    fs::write(t.dir.join("usr/bin/bash"), "shell").unwrap();
+    let id = t.event(UNIT, 0, Some("/usr/bin/bash"), true);
+    let yes = fake(true);
+    let e = t.allow(ADMIN, &yes, id, "always").await.unwrap_err();
+    assert!(e.to_string().contains("allowed once"), "{e}");
+    assert_eq!(yes.asked.lock().unwrap().len(), 0);
+    assert!(t.allow(ADMIN, &yes, id, "once").await.unwrap());
+}

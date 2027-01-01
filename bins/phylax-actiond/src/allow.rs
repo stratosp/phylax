@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use phylax_core::roles::{Role, role};
 use phylax_core::roots::Roots;
 use phylax_dbus::{ContractError, DaemonProxy, SCOPE_ALWAYS, SCOPE_ONCE};
 use phylax_store::{AllowKey, Event, NewAllowRule, Scope, Store, Viewer};
@@ -133,12 +134,22 @@ fn possible(event: &Event, scope: Scope) -> Result<(), ContractError> {
                  this version",
             ));
         }
+    } else if scope == Scope::Always && event.record.program.as_deref().is_some_and(interpreter) {
+        return Err(invalid(
+            "a shell or interpreter runs whatever script it is given, so it can only be \
+             allowed once",
+        ));
     } else if detail(event, "program_blake3").is_none() {
         return Err(invalid(
             "the event does not identify the program well enough",
         ));
     }
     Ok(())
+}
+
+fn interpreter(program: &str) -> bool {
+    let name = Path::new(program).file_name().and_then(|n| n.to_str());
+    name.and_then(role) == Some(Role::Interpreter)
 }
 
 /// BLAKE3 of the program at `path`, without following a link.
