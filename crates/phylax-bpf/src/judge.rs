@@ -268,7 +268,7 @@ pub fn decide(hook: u8, hit: &Hit, dentry: u64) -> i32 {
             return 0;
         }
         culprit = kread::current_exe(task);
-        ckind = culprit_kind::EXECUTABLE;
+        ckind = culprit_kind::BROKER;
     }
     let uid = bpf_get_current_uid_gid() as u32;
     // SAFETY: a plain helper call with no arguments.

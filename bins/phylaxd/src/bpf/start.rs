@@ -466,7 +466,7 @@ mod tests {
     use flate2::write::GzEncoder;
     use sha2::{Digest as _, Sha256};
 
-    use phylax_bpf_abi::{TaskState, task_flag, trust};
+    use phylax_bpf_abi::{TaskState, culprit_kind, task_flag, trust};
     use phylax_store::{AllowKey as StoreKey, NewAllowRule, Scope};
 
     use super::super::hooks::tests::{BTF, SERIAL, object_path, skip_reason};
@@ -796,6 +796,16 @@ mod tests {
 
         // Open the gate before anything can fail.
         protection.hooks.set_mode(mode::OFF).unwrap();
+        let blamed: Vec<u8> = protection
+            .hooks
+            .drain_events()
+            .iter()
+            .map(|e| e.culprit_kind)
+            .collect();
+        assert!(
+            !blamed.is_empty() && blamed.iter().all(|&k| k == culprit_kind::BROKER),
+            "a refused link is put down to the broker as one: {blamed:?}"
+        );
         assert!(!foreign, "a link to a file nobody packaged");
         assert!(!climbing, "a path that climbs out");
         assert!(shipped, "a link to a packaged unit");

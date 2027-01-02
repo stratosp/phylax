@@ -270,6 +270,26 @@ fn a_trusted_program_stopped_at_a_critical_file_is_not_called_untrusted() {
 }
 
 #[test]
+fn a_broker_stopped_for_a_link_is_not_called_untrusted() {
+    // Issue #81: the reason is where the link points, not the program.
+    let t = Tree::new();
+    let mut r = record(
+        verdict::AUDIT_WOULD_REFUSE,
+        hook::INODE_SYMLINK,
+        DIR,
+        "x.service",
+    );
+    r.culprit_kind = culprit_kind::BROKER;
+    t.recorder()
+        .record(seen(&r, "/usr/lib/systemd/systemd", 1), &places(), 1000);
+    assert_eq!(
+        t.events()[0].record.summary,
+        "Would have been blocked: “/usr/lib/systemd/systemd” tried to create \
+         “/etc/systemd/system/x.service”, as a link to a file that no package ships."
+    );
+}
+
+#[test]
 fn an_unnamed_program_is_said_to_be_unknown() {
     let t = Tree::new();
     let r = audit("x.service");

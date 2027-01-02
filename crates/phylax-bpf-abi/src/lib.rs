@@ -225,6 +225,8 @@ pub mod culprit_kind {
     pub const SCRIPT: u8 = 2;
     /// An interpreter run without a trusted script (`bash -c`, `python x.py`).
     pub const INTERPRETER: u8 = 3;
+    /// A trusted broker, refused for what it was asked to write (ADR 0007 section 6.2).
+    pub const BROKER: u8 = 4;
 }
 
 /// Key of `TRUSTED_EXEC`: the device and inode of a trusted executable. The same layout as
