@@ -320,7 +320,8 @@ cookie stores or `~/.ssh`.
   - Daemon methods: `GetStatus`, `GetPosture`, `RefreshPosture` (M0); `ListEvents(since,
     limit)` (a user sees their own files' events, `wheel` also system events; page size
     at most 500), `BeginTransaction` / `EndTransaction` (root only, the alpm-hook window),
-    `Reload` (`phylax-actiond` only) (M1); `Scan(paths)`, `ListQuarantine` (M3).
+    `Reload` and `UnblockAll` (`phylax-actiond` only) (M1); `Scan(paths)`, `ListQuarantine`
+    (M3).
   - Daemon signals: `PostureChanged` (M0); `EventRaised(id, severity, summary)` and
     `ProtectionChanged(mode, reason)` with modes `blocking | audit | fallback | off` (M1);
     `ScanFinished` (M3). Signals carry no paths or file contents.

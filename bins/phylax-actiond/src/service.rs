@@ -5,9 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use phylax_core::roots::Roots;
-use phylax_dbus::{
-    ContractError, DaemonProxy, PROTECTION_AUDIT, PROTECTION_FALLBACK, PROTECTION_OFF,
-};
+use phylax_dbus::{ContractError, DaemonProxy};
 use phylax_store::{Event, Snapshots, Store, StoreError, Viewer};
 use zbus::message::Header;
 use zbus::{Connection, fdo, interface};
@@ -248,7 +246,7 @@ impl Service {
             .map_or_else(String::new, ToString::to_string);
         let decision = decide(caller, Operation::UnblockAll, None);
         let result = if authorized(&Polkit(connection.clone()), &sender, decision).await {
-            nothing_is_blocking(connection).await
+            unblock(connection).await
         } else {
             Err(ContractError::NotAuthorized("not authorized".into()))
         };
@@ -261,25 +259,15 @@ impl Service {
     }
 }
 
-/// How long the daemon gets to say what it is doing.
-const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the daemon gets to stop blocking.
+const UNBLOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The modes in which no write is refused. Anything else, including a mode this build does
-/// not know, counts as blocking.
-fn blocks_nothing(mode: &str) -> bool {
-    [PROTECTION_OFF, PROTECTION_FALLBACK, PROTECTION_AUDIT].contains(&mode)
-}
-
-/// Succeeds only if nothing is being blocked. No version of Phylax enforces yet, so there is
-/// nothing to detach; the part of #68 that does has to detach here.
-async fn nothing_is_blocking(connection: &Connection) -> Result<(), ContractError> {
-    let call = async { DaemonProxy::new(connection).await?.get_status().await };
-    match tokio::time::timeout(STATUS_TIMEOUT, call).await {
-        Ok(Ok(status)) if blocks_nothing(&status.protection_mode) => Ok(()),
-        Ok(Ok(_)) => Err(failure(
-            "this version cannot switch blocking off; run: sudo systemctl stop phylaxd",
-        )),
-        // No daemon, so nothing it loaded is attached.
+/// Has the daemon stop refusing writes. Succeeds if it did, or if there is no daemon and so
+/// nothing it loaded is attached.
+async fn unblock(connection: &Connection) -> Result<(), ContractError> {
+    let call = async { DaemonProxy::new(connection).await?.unblock_all().await };
+    match tokio::time::timeout(UNBLOCK_TIMEOUT, call).await {
+        Ok(Ok(())) => Ok(()),
         Ok(Err(e))
             if e.to_string()
                 .contains("org.freedesktop.DBus.Error.ServiceUnknown") =>
@@ -287,7 +275,7 @@ async fn nothing_is_blocking(connection: &Connection) -> Result<(), ContractErro
             Ok(())
         }
         Ok(Err(_)) | Err(_) => Err(failure(
-            "cannot tell whether anything is blocked; run: sudo systemctl stop phylaxd",
+            "the daemon did not stop blocking; run: sudo systemctl stop phylaxd",
         )),
     }
 }
@@ -297,17 +285,6 @@ mod tests {
     use zbus::object_server::Interface;
 
     use super::*;
-
-    #[test]
-    fn only_known_non_blocking_modes_count_as_unblocked() {
-        assert!(
-            ["off", "fallback", "audit"]
-                .iter()
-                .all(|m| blocks_nothing(m))
-        );
-        assert!(!blocks_nothing("blocking"));
-        assert!(!blocks_nothing("something-new"));
-    }
 
     #[test]
     fn the_interface_name_is_the_contract_constant() {
