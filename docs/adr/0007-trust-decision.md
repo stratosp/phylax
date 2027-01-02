@@ -479,3 +479,13 @@ writes those that still apply into `ALLOW`.
   skips it (T06).
 - The rule's user is the owner of the file. A write by another user, such as root writing into a
   home folder, does not match and is asked about again.
+
+## Addendum (2 January 2027): `unblock-all` (#68, T07)
+
+The helper checks polkit and calls the daemon's `UnblockAll`, which only the owner of the
+helper's bus name may call. The daemon then keeps the kernel programs out of enforce until it
+next starts, also if they were still loading when asked. They go to audit, not off: nothing is
+refused and writes are still recorded. With no daemon running there is nothing attached, so the
+helper reports success. If the daemon cannot do it, the helper says to stop the service.
+
+The block comes back when `phylaxd` starts again, including a restart after a crash.

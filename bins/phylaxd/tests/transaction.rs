@@ -121,6 +121,17 @@ async fn a_pacman_hook_opens_the_window_and_nothing_else_can() {
     // Only phylax-actiond may tell the daemon to reload.
     let e = proxy.reload().await.unwrap_err();
     assert_eq!(Failure::from_zbus(&e), Some(Failure::NotAuthorized), "{e}");
+    // Nor ask it to stop blocking (T07).
+    let e = proxy.unblock_all().await.unwrap_err();
+    assert_eq!(Failure::from_zbus(&e), Some(Failure::NotAuthorized), "{e}");
+    // The helper, which owns its name, may. With no programs loaded there is nothing to stop.
+    conn.request_name(phylax_dbus::ACTIOND_BUS_NAME)
+        .await
+        .unwrap();
+    proxy.unblock_all().await.unwrap();
+    conn.release_name(phylax_dbus::ACTIOND_BUS_NAME)
+        .await
+        .unwrap();
     assert!(!hook(&pacman, "EndTransaction"), "no window is open yet");
 
     assert!(hook(&pacman, "BeginTransaction"));

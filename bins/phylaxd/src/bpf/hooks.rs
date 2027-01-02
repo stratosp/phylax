@@ -253,6 +253,12 @@ impl Hooks {
         set_config(&self.config, CFG_MODE, mode)
     }
 
+    /// [`Hooks::set_mode`], for another thread to hold.
+    pub fn mode_switch(&self) -> impl FnMut(u32) -> Result<(), String> + Send + 'static {
+        let config = self.config.clone();
+        move |mode| set_config(&config, CFG_MODE, mode).map_err(|e| e.to_string())
+    }
+
     /// Turns judging on for the file system with this `s_dev`. Without it nothing watched on
     /// that file system is looked at.
     ///

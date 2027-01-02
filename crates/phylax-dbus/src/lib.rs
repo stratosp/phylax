@@ -25,7 +25,7 @@
 //! | `ListEvents` | a user sees events about their own files; `wheel` also sees system events |
 //! | `EventRaised`, `ProtectionChanged`, `PostureChanged` | broadcast; carries no paths or contents |
 //! | `BeginTransaction`, `EndTransaction` | root only, from a pacman hook (T09) |
-//! | `Reload` | `phylax-actiond` only (it owns [`ACTIOND_BUS_NAME`]) |
+//! | `Reload`, `UnblockAll` (daemon) | `phylax-actiond` only (it owns [`ACTIOND_BUS_NAME`]) |
 //! | `Action.Allow`, `Revert`, `KeepBlocked` | the owner of the event's file; `wheel` for system events; polkit `auth_admin_keep` |
 //! | `Action.UnblockAll` | `wheel` only; polkit `auth_admin` |
 //!
@@ -171,6 +171,10 @@ pub trait Daemon {
 
     /// Asks the daemon to re-read its allow rules. Only `phylax-actiond` may call it.
     fn reload(&self) -> zbus::Result<()>;
+
+    /// Stops the daemon refusing any write until it next starts (T07). Only `phylax-actiond`
+    /// may call it; people use [`ActionProxy::unblock_all`].
+    fn unblock_all(&self) -> zbus::Result<()>;
 
     /// A new event was recorded. Carries no path: fetch the event with `ListEvents`, which
     /// applies the caller's visibility (T15).
