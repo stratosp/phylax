@@ -12,6 +12,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/stratosp/phylax-monitor'
 license=('GPL-3.0-or-later')
 depends=('polkit' 'dbus' 'libgcc' 'glibc' 'systemd')
+optdepends=('org.freedesktop.Notifications: desktop notifications (part of most desktops)')
 # bpf-linker and rust-src build the kernel-side BPF object (crates/phylax-bpf/README.md).
 makedepends=('bpf-linker' 'cargo' 'git' 'rust-src')
 provides=("${pkgname%-git}")
@@ -45,7 +46,7 @@ build() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     # --frozen is --locked plus --offline: the dependencies were fetched in prepare().
-    cargo build --frozen --release -p phylax -p phylaxd -p phylax-actiond
+    cargo build --frozen --release -p phylax -p phylaxd -p phylax-actiond -p phylax-notify
     (cd crates/phylax-bpf && ./build.sh build)
 }
 
@@ -54,7 +55,7 @@ check() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     # The D-Bus tests skip themselves when there is no session bus, as in a build chroot.
-    cargo test --frozen --release -p phylax -p phylaxd -p phylax-actiond -p phylax-core
+    cargo test --frozen --release -p phylax -p phylaxd -p phylax-actiond -p phylax-notify -p phylax-core
 }
 
 package() {
@@ -62,10 +63,16 @@ package() {
     install -Dm755 target/release/phylax-monitor -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylaxd -t "$pkgdir/usr/bin"
     install -Dm755 target/release/phylax-actiond -t "$pkgdir/usr/bin"
+    install -Dm755 target/release/phylax-notify -t "$pkgdir/usr/bin"
     install -Dm644 crates/phylax-bpf/target/bpfel-unknown-none/release/phylax-bpf \
         "$pkgdir/usr/lib/phylax/phylax-bpf.o"
     install -Dm644 rules/persistence/*.yaml -t "$pkgdir/usr/share/phylax/rules/persistence"
     install -Dm644 dist/systemd/phylaxd.service -t "$pkgdir/usr/lib/systemd/system"
+    # Started with every graphical session; a user can mask it.
+    install -Dm644 dist/systemd/phylax-notify.service -t "$pkgdir/usr/lib/systemd/user"
+    install -dm755 "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+    ln -s ../phylax-notify.service \
+        "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/phylax-notify.service"
     install -Dm644 dist/dbus/io.github.stratosp.Phylax1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
     install -Dm644 dist/systemd/phylax-actiond.service -t "$pkgdir/usr/lib/systemd/system"
     install -Dm644 dist/dbus/io.github.stratosp.Phylax1.Action.conf -t "$pkgdir/usr/share/dbus-1/system.d"

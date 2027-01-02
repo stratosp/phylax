@@ -117,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install dbus, strace and xmllint
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus strace libxml2-utils
-      - run: cargo build -p phylaxd -p phylax-actiond
+      - run: cargo build -p phylaxd -p phylax-actiond -p phylax-notify
       - run: xmllint --noout --nonet dist/dbus/*.conf dist/polkit/*.policy
       - name: System-bus policy, against a private bus and the real binaries
         run: sudo env "PATH=$PATH" dist/tests/dbus-policy.sh

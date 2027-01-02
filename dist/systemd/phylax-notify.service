@@ -1,0 +1,21 @@
+# The session notifier: a *user* unit. Install in /usr/lib/systemd/user/.
+[Unit]
+Description=Phylax notifications
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/phylax-notify
+# The watchdog (T08) should outlast a crash or a kill.
+Restart=always
+RestartSec=2
+MemoryMax=32M
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=graphical-session.target

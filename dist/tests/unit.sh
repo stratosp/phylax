@@ -37,6 +37,17 @@ else
 fi
 if grep -i "unknown\|ignoring\|not a valid" <<<"$out"; then fail "systemd ignored a setting"; fi
 
+# The notifier is a user unit.
+notify=$(dirname "$phylaxd")/phylax-notify
+sed "s|^ExecStart=.*|ExecStart=$notify|" "$dist/systemd/phylax-notify.service" >"$work/phylax-notify.service"
+mkdir -m 700 "$work/runtime"
+if out=$(XDG_RUNTIME_DIR=$work/runtime systemd-analyze --user verify "$work/phylax-notify.service" 2>&1) &&
+    ! grep -i "unknown\|ignoring\|not a valid" <<<"$out"; then
+    echo "ok    systemd-analyze --user verify"
+else
+    fail "systemd-analyze --user verify: $out"
+fi
+
 # Every syscall the daemon makes must be allowed by the unit's filter. Allowed set:
 # @system-service minus @privileged and @resources.
 mkdir "$work/state"
