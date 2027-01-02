@@ -466,7 +466,7 @@ mod tests {
     use flate2::write::GzEncoder;
     use sha2::{Digest as _, Sha256};
 
-    use phylax_bpf_abi::{TaskState, task_flag, trust};
+    use phylax_bpf_abi::{TaskState, culprit_kind, task_flag, trust};
     use phylax_store::{AllowKey as StoreKey, NewAllowRule, Scope};
 
     use super::super::hooks::tests::{BTF, SERIAL, object_path, skip_reason};
@@ -796,11 +796,61 @@ mod tests {
 
         // Open the gate before anything can fail.
         protection.hooks.set_mode(mode::OFF).unwrap();
+        let blamed: Vec<u8> = protection
+            .hooks
+            .drain_events()
+            .iter()
+            .map(|e| e.culprit_kind)
+            .collect();
+        assert!(
+            !blamed.is_empty() && blamed.iter().all(|&k| k == culprit_kind::BROKER),
+            "a refused link is put down to the broker as one: {blamed:?}"
+        );
         assert!(!foreign, "a link to a file nobody packaged");
         assert!(!climbing, "a path that climbs out");
         assert!(shipped, "a link to a packaged unit");
         assert!(masked, "a mask");
         assert!(own, "only brokers are judged on the target");
+    }
+
+    #[test]
+    fn a_broker_already_running_is_judged_like_one_started_later() {
+        // T01: issue #81. The systemd managers are older than the programs.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("running");
+        let broker = roots.root.join("usr/bin/systemd");
+        fs::copy("/usr/bin/perl", &broker).unwrap();
+        let link = roots.etc.join("profile.d/link");
+        let mut running = Command::new(&broker)
+            .arg("-e")
+            .arg("<STDIN>; print symlink($ARGV[0], $ARGV[1]) ? 'made' : 'refused'")
+            .arg("/tmp/x.service")
+            .arg(&link)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let mut protection = guard(&roots);
+        let meta = fs::metadata(&broker).unwrap();
+        let dev = Mounts::read(&roots.proc)
+            .unwrap()
+            .device(&broker, meta.dev())
+            .unwrap()
+            .id;
+        protection
+            .hooks
+            .trust_exec(dev, meta.ino(), exec_flag::BROKER, 0)
+            .unwrap();
+        writeln!(running.stdin.take().unwrap()).unwrap();
+        let said = running.wait_with_output().unwrap();
+
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "refused");
     }
 
     #[test]
