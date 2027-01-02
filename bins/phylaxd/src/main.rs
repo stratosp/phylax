@@ -4,6 +4,7 @@
 //!
 //! Milestone: M0. The persistence monitor, baseline and events arrive with M1.
 
+mod block;
 mod bpf;
 mod cli;
 mod engine;
@@ -32,12 +33,14 @@ use tracing::{error, info, warn};
 use zbus::connection;
 use zbus::object_server::SignalEmitter;
 
+use block::BlockGate;
 use bpf::hooks::Records;
 use bpf::refresh::Refresh;
 use cli::Args;
 use engine::Engine;
 use events::Events;
 use monitor::{Monitor, Notice};
+use phylax_bpf_abi::mode;
 use refusals::{Locations, Recorder};
 use service::Service;
 use transaction::{PacmanGate, Window};
@@ -118,6 +121,8 @@ fn run(args: Args) -> Result<(), String> {
         Duration::from_secs(60 * u64::from(config.transaction.timeout_minutes.clamp(1, 120)));
     let gate = Arc::new(PacmanGate::default());
     let installed_tx = refresh_tx.clone();
+    let blocking = Arc::new(BlockGate::default());
+    let unblocking = blocking.clone();
     let window_setup = monitor.as_ref().map(|p| {
         let monitor = p.monitor.clone();
         (
@@ -159,7 +164,7 @@ fn run(args: Args) -> Result<(), String> {
                 &protection_tx,
                 &refresh_rx,
                 announce,
-                (&gate, installed_tx),
+                (&gate, installed_tx, &blocking),
             );
         });
     }
@@ -170,6 +175,7 @@ fn run(args: Args) -> Result<(), String> {
             events,
             roots: service_roots,
             window: window_setup,
+            unblocking,
         },
         args.session_bus,
         Duration::from_secs(args.interval_secs),
@@ -190,9 +196,9 @@ fn protect(
     out: &mpsc::Sender<(&'static str, String)>,
     asked: &RefreshReceiver<Refresh>,
     announce: mpsc::Sender<Notice>,
-    window: (&Arc<PacmanGate>, RefreshSender<Refresh>),
+    handles: (&Arc<PacmanGate>, RefreshSender<Refresh>, &BlockGate),
 ) {
-    let (gate, installed) = window;
+    let (gate, installed, blocking) = handles;
     let mut protection = match bpf::start::attach(roots, watch, state_dir) {
         Ok(protection) => protection,
         Err(reason) => {
@@ -206,6 +212,9 @@ fn protect(
         warn!("what would be blocked is not recorded: {e}");
     }
     gate.connect(protection.pacman_switch());
+    if let Err(e) = blocking.connect(mode::AUDIT, protection.mode_switch()) {
+        warn!("cannot stop the kernel programs refusing: {e}");
+    }
     // Kept for as long as requests are served.
     let _log = follow_pacman_log(roots, gate, installed)
         .map_err(|e| warn!("programs installed by an update are listed only at its end: {e}"))
@@ -283,6 +292,7 @@ struct Interface {
     roots: Roots,
     /// For the transaction window; `None` when the persistence monitor is off.
     window: Option<WindowSetup>,
+    unblocking: Arc<BlockGate>,
 }
 
 /// The watcher, and the monitor its changes go to.
@@ -369,6 +379,7 @@ async fn serve(
         events,
         roots,
         window,
+        unblocking,
     } = interface;
     let window = window.map(|(monitor, notices, refresh, gate, timeout)| {
         let window = Window::new(monitor, notices, refresh, gate, timeout);
@@ -380,7 +391,7 @@ async fn serve(
         .name(DAEMON_BUS_NAME)
         .serve_at(
             DAEMON_OBJECT_PATH,
-            Service::new(engine.clone(), events, roots, window),
+            Service::new(engine.clone(), events, roots, window, unblocking),
         )
         .build()
         .await

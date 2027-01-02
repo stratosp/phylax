@@ -146,6 +146,11 @@ impl Protection {
         self.hooks.pacman_switch()
     }
 
+    /// How to set the programs' mode.
+    pub fn mode_switch(&self) -> impl FnMut(u32) -> Result<(), String> + Send + 'static {
+        self.hooks.mode_switch()
+    }
+
     /// Brings the maps up to date. A failure is logged; what was there stays.
     pub fn refresh(&mut self, what: Refresh) {
         if let Err(e) = self.refresh_watch() {
@@ -467,6 +472,7 @@ mod tests {
     use super::super::hooks::tests::{BTF, SERIAL, object_path, skip_reason};
     use super::super::seed::start_ticks_of;
     use super::*;
+    use crate::block::BlockGate;
 
     struct Tree(PathBuf);
 
@@ -736,6 +742,37 @@ mod tests {
         assert!(first, "allow once");
         assert!(second, "once is once");
         assert!(not_again, "a reload does not give it again");
+    }
+
+    #[test]
+    fn after_unblocking_nothing_is_refused_even_after_a_refresh() {
+        // T07: issue #68. Privileged, as the tests in `hooks` are.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("unblock");
+        let program = roots.root.join("usr/bin/app");
+        fs::copy("/bin/sh", &program).unwrap();
+        let mut protection = guard(&roots);
+        let gate = BlockGate::default();
+        gate.connect(mode::ENFORCE, protection.mode_switch())
+            .unwrap();
+
+        let mut app = Writer::run(&program, &roots);
+        let refused = !app.writes("before");
+        let was_blocking = gate.unblock().unwrap();
+        let let_through = app.writes("after");
+        protection.refresh(Refresh::All);
+        let still = app.writes("later");
+
+        // Open the gate before anything can fail.
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        app.stop();
+        assert!(refused, "an unlisted program is refused");
+        assert!(was_blocking);
+        assert!(let_through, "unblocked");
+        assert!(still, "a refresh does not block again");
     }
 
     #[test]

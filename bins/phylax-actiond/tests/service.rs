@@ -101,7 +101,7 @@ async fn it_checks_the_request_then_exits_when_idle() {
         // Whoever runs the test is root or not; either way nothing is done.
         result.unwrap_err();
     }
-    // Nothing is blocking (no daemon here), so for root there is nothing to do. Anyone else
+    // With no daemon, nothing can be blocking, so for root there is nothing to do. Anyone else
     // in this made-up system is not an administrator.
     let unblocked = proxy.unblock_all().await;
     if std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/self").unwrap()) == 0 {

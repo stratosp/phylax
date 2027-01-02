@@ -230,6 +230,10 @@ impl MockDaemon {
         self.calls.lock().unwrap().push("reload".into());
     }
 
+    fn unblock_all(&self) {
+        self.calls.lock().unwrap().push("unblock-all".into());
+    }
+
     async fn raise(
         &self,
         id: u64,
@@ -415,6 +419,7 @@ async fn transactions_signals_reload_and_errors() {
     );
 
     proxy.reload().await.unwrap();
+    proxy.unblock_all().await.unwrap();
 
     // EventRaised carries an id, a severity and a summary, and no path.
     let mut raised = proxy.receive_event_raised().await.unwrap();

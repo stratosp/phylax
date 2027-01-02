@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use phylax_core::roots::Roots;
-use phylax_dbus::{ContractError, EventInfo, PostureItem, StatusInfo};
+use phylax_dbus::{ContractError, EventInfo, PROTECTION_AUDIT, PostureItem, StatusInfo};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface};
 
+use crate::block::BlockGate;
 use crate::bpf::refresh::Refresh;
 use crate::engine::{Engine, EngineError};
 use crate::events::Events;
@@ -22,6 +23,8 @@ pub struct Service {
     roots: Roots,
     /// `None` when the persistence monitor is off.
     window: Option<Arc<Window>>,
+    /// Stops the kernel programs refusing, for `unblock-all`.
+    blocking: Arc<BlockGate>,
 }
 
 impl Service {
@@ -31,12 +34,14 @@ impl Service {
         events: Events,
         roots: Roots,
         window: Option<Arc<Window>>,
+        blocking: Arc<BlockGate>,
     ) -> Self {
         Self {
             engine,
             events,
             roots,
             window,
+            blocking,
         }
     }
 
@@ -164,24 +169,34 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<(), ContractError> {
-        let refused = || ContractError::NotAuthorized("only phylax-actiond may do this".into());
-        let owner = fdo::DBusProxy::new(connection)
-            .await
-            .map_err(ContractError::ZBus)?
-            .get_name_owner(
-                phylax_dbus::ACTIOND_BUS_NAME
-                    .try_into()
-                    .map_err(|_| refused())?,
-            )
-            .await
-            .map_err(|_| refused())?;
-        if header.sender().map(zbus::names::UniqueName::as_str) != Some(owner.as_str()) {
-            return Err(refused());
-        }
+        from_actiond(&header, connection).await?;
         // It may have added an approval, or put a file back, which gives it a new identity.
         if let Some(window) = &self.window {
             window.refresh(Refresh::Watch);
         }
+        Ok(())
+    }
+
+    /// Stops anything being refused until the daemon next starts (T07). `phylax-actiond` has
+    /// checked who asked.
+    async fn unblock_all(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), ContractError> {
+        from_actiond(&header, connection).await?;
+        let was_blocking = self
+            .blocking
+            .unblock()
+            .map_err(|e| ContractError::ZBus(zbus::Error::Failure(e)))?;
+        if was_blocking {
+            self.engine.set_protection(PROTECTION_AUDIT);
+            let reason = "an administrator switched blocking off until phylaxd restarts";
+            // The change is made; a lost announcement is not worth failing for.
+            let _ = Self::protection_changed(&emitter, PROTECTION_AUDIT, reason).await;
+        }
+        tracing::warn!("blocking is off until the daemon restarts");
         Ok(())
     }
 
@@ -206,6 +221,25 @@ impl Service {
         mode: &str,
         reason: &str,
     ) -> zbus::Result<()>;
+}
+
+/// Fails unless the caller owns `phylax-actiond`'s bus name.
+async fn from_actiond(header: &Header<'_>, connection: &Connection) -> Result<(), ContractError> {
+    let refused = || ContractError::NotAuthorized("only phylax-actiond may do this".into());
+    let owner = fdo::DBusProxy::new(connection)
+        .await
+        .map_err(ContractError::ZBus)?
+        .get_name_owner(
+            phylax_dbus::ACTIOND_BUS_NAME
+                .try_into()
+                .map_err(|_| refused())?,
+        )
+        .await
+        .map_err(|_| refused())?;
+    if header.sender().map(zbus::names::UniqueName::as_str) != Some(owner.as_str()) {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
