@@ -804,6 +804,46 @@ mod tests {
     }
 
     #[test]
+    fn a_broker_already_running_is_judged_like_one_started_later() {
+        // T01: issue #81. The systemd managers are older than the programs.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("running");
+        let broker = roots.root.join("usr/bin/systemd");
+        fs::copy("/usr/bin/perl", &broker).unwrap();
+        let link = roots.etc.join("profile.d/link");
+        let mut running = Command::new(&broker)
+            .arg("-e")
+            .arg("<STDIN>; print symlink($ARGV[0], $ARGV[1]) ? 'made' : 'refused'")
+            .arg("/tmp/x.service")
+            .arg(&link)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let mut protection = guard(&roots);
+        let meta = fs::metadata(&broker).unwrap();
+        let dev = Mounts::read(&roots.proc)
+            .unwrap()
+            .device(&broker, meta.dev())
+            .unwrap()
+            .id;
+        protection
+            .hooks
+            .trust_exec(dev, meta.ino(), exec_flag::BROKER, 0)
+            .unwrap();
+        writeln!(running.stdin.take().unwrap()).unwrap();
+        let said = running.wait_with_output().unwrap();
+
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "refused");
+    }
+
+    #[test]
     fn what_a_broker_starts_is_not_a_broker() {
         // T01: issue #81. systemd starts nearly everything.
         let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
