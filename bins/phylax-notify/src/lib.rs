@@ -57,6 +57,8 @@ trait Notifications {
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
 
+    fn close_notification(&self, id: u32) -> zbus::Result<()>;
+
     #[zbus(signal)]
     fn action_invoked(&self, id: u32, action_key: &str) -> zbus::Result<()>;
 
@@ -71,6 +73,8 @@ struct Group {
     event: EventInfo,
     ids: BTreeSet<u64>,
     dismissed: Option<Instant>,
+    /// The server has closed it, so it cannot be replaced, only shown anew.
+    closed: bool,
 }
 
 /// A message about the daemon itself, kept so it can be shown again.
@@ -274,6 +278,7 @@ impl Notifier {
             event: event.clone(),
             ids: BTreeSet::new(),
             dismissed: None,
+            closed: false,
         });
         let quiet = group.dismissed.is_some_and(|t| now - t < DISMISSED)
             && rank(&event.severity) <= rank(&group.event.severity);
@@ -286,6 +291,7 @@ impl Notifier {
             group.dismissed = None;
             if let Some(id) = self.show_event(&group).await {
                 group.notification = id;
+                group.closed = false;
             } else {
                 // Tried again when a notification server appears.
                 self.unread.extend(group.ids.iter().copied());
@@ -301,7 +307,7 @@ impl Notifier {
     async fn show_event(&self, group: &Group) -> Option<u32> {
         let event = &group.event;
         self.show(
-            group.notification,
+            if group.closed { 0 } else { group.notification },
             &text::title(event),
             &text::body(event, group.ids.len()),
             &text::actions(event, true),
@@ -336,24 +342,30 @@ impl Notifier {
             .map(|g| g.event.clone())
     }
 
-    /// Replaces a notification that a button was pressed on, keeping track of its id: a
-    /// server that closed it on the press gives the new one another.
+    /// Answers a button with a new notification in place of the one it was on. Many servers
+    /// close a notification when its button is pressed, and some then ignore a replacement,
+    /// so the old one is closed (if it is not already) rather than replaced.
     async fn answer(&mut self, id: u32, title: &str, body: &str, actions: &[String]) {
-        let Some(shown) = self.show(id, title, body, actions, false).await else {
+        // It may well be gone already.
+        let _ = self.server.close_notification(id).await;
+        let Some(shown) = self.show(0, title, body, actions, false).await else {
             return;
         };
         if let Some(group) = self.groups.values_mut().find(|g| g.notification == id) {
             group.notification = shown;
             group.dismissed = None;
+            group.closed = false;
         }
     }
 
     fn closed(&mut self, id: u32, reason: u32) {
-        // 2: the user dismissed it.
-        if reason == 2
-            && let Some(group) = self.groups.values_mut().find(|g| g.notification == id)
-        {
-            group.dismissed = Some(Instant::now());
+        // The id is kept, because the press that closed it may be handled after this.
+        if let Some(group) = self.groups.values_mut().find(|g| g.notification == id) {
+            group.closed = true;
+            // 2: the user dismissed it.
+            if reason == 2 {
+                group.dismissed = Some(Instant::now());
+            }
         }
         if id == self.alert_id {
             self.alert_id = 0;

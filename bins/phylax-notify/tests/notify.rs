@@ -120,6 +120,11 @@ impl Server {
         id
     }
 
+    #[allow(clippy::unused_self)]
+    fn close_notification(&self, id: u32) {
+        let _ = id;
+    }
+
     #[zbus(signal)]
     async fn action_invoked(e: &SignalEmitter<'_>, id: u32, key: &str) -> zbus::Result<()>;
 
@@ -211,9 +216,11 @@ async fn raise(daemon: &Connection, id: u64) {
     Daemon::event_raised(&e, id, "high", "x").await.unwrap();
 }
 
+/// Presses a button the way Plasma does: the notification is closed with it.
 async fn press(server: &Connection, id: u32, key: &str) {
     let e = SignalEmitter::new(server, NOTIFICATIONS_PATH).unwrap();
     Server::action_invoked(&e, id, key).await.unwrap();
+    Server::notification_closed(&e, id, 2).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -315,7 +322,10 @@ async fn events_become_notifications_and_the_watchdog_alerts() {
 
     // A key or notification that is not ours does nothing.
     press(&server, 4242, "allow:2").await;
-    press(&server, again.id, "allow:77").await;
+    let e = SignalEmitter::new(&server, NOTIFICATIONS_PATH).unwrap();
+    Server::action_invoked(&e, again.id, "allow:77")
+        .await
+        .unwrap();
     quiet(&mut called).await;
     press(&server, again.id, "allow:2").await;
     assert_eq!(next(&mut called).await, "allow 2 once");
@@ -331,7 +341,19 @@ async fn events_become_notifications_and_the_watchdog_alerts() {
     let change = next(&mut shown).await;
     assert!(change.title.contains("/etc/profile.d/x.sh") && change.title.contains("no package"));
     assert_eq!(change.actions[2], "revert:3");
-    press(&server, change.id, "revert:3").await;
+
+    // Details comes back as a new notification, the old one being gone, with the buttons.
+    press(&server, change.id, "details:3").await;
+    let details = next(&mut shown).await;
+    assert_eq!(details.replaces, 0);
+    assert_ne!(details.id, change.id);
+    assert!(
+        details.body.contains("phylax-monitor events 3"),
+        "{}",
+        details.body
+    );
+    assert_eq!(details.actions, ["allow:3", "Allow", "revert:3", "Revert"]);
+    press(&server, details.id, "revert:3").await;
     assert_eq!(next(&mut called).await, "revert 3");
     next(&mut shown).await;
 
