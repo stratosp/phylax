@@ -1,7 +1,11 @@
-//! The notifier against a mock daemon, action helper and notification server, all on the
-//! session bus. Skipped without one (`PHYLAX_REQUIRE_BUS` makes that a failure).
+//! The notifier against a mock daemon, action helper and notification server, all on a bus
+//! of the test's own: on a desktop the session bus already has a notification server, and a
+//! test must not talk to it. Skipped without `dbus-daemon` (`PHYLAX_REQUIRE_BUS` makes that a
+//! failure).
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +20,47 @@ use zbus::{Connection, connection, interface};
 
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+
+/// A private message bus, stopped when dropped.
+struct Bus {
+    daemon: Child,
+    address: String,
+}
+
+impl Bus {
+    fn start() -> Option<Self> {
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--nopidfile", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let mut address = String::new();
+        let read = daemon
+            .stdout
+            .take()
+            .map(|out| BufReader::new(out).read_line(&mut address));
+        let bus = Self {
+            daemon,
+            address: address.trim().to_owned(),
+        };
+        (matches!(read, Some(Ok(_))) && !bus.address.is_empty()).then_some(bus)
+    }
+
+    fn builder(&self) -> connection::Builder<'_> {
+        connection::Builder::address(self.address.as_str())
+    }
+
+    async fn connect(&self) -> Connection {
+        self.builder().build().await.unwrap()
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Shown {
@@ -174,17 +219,18 @@ async fn press(server: &Connection, id: u32, key: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, on one bus
 async fn events_become_notifications_and_the_watchdog_alerts() {
-    if Connection::session().await.is_err() {
+    let Some(bus) = Bus::start() else {
         assert!(
             std::env::var_os("PHYLAX_REQUIRE_BUS").is_none(),
-            "PHYLAX_REQUIRE_BUS is set but there is no session bus"
+            "PHYLAX_REQUIRE_BUS is set but dbus-daemon cannot be started"
         );
-        eprintln!("skipped: no session bus");
+        eprintln!("skipped: no dbus-daemon");
         return;
-    }
+    };
     let (shown_tx, mut shown) = unbounded_channel();
     let (called_tx, mut called) = unbounded_channel();
-    let server = connection::Builder::session()
+    let server = bus
+        .builder()
         .name(NOTIFICATIONS)
         .serve_at(
             NOTIFICATIONS_PATH,
@@ -197,20 +243,22 @@ async fn events_become_notifications_and_the_watchdog_alerts() {
         .await
         .unwrap();
     let events = Daemon::default();
-    let daemon = connection::Builder::session()
+    let daemon = bus
+        .builder()
         .name(DAEMON_BUS_NAME)
         .serve_at(DAEMON_OBJECT_PATH, events.clone())
         .build()
         .await
         .unwrap();
-    let _helper = connection::Builder::session()
+    let _helper = bus
+        .builder()
         .name(ACTIOND_BUS_NAME)
         .serve_at(ACTION_OBJECT_PATH, Helper(called_tx))
         .build()
         .await
         .unwrap();
-    let system = Connection::session().await.unwrap();
-    let session = Connection::session().await.unwrap();
+    let system = bus.connect().await;
+    let session = bus.connect().await;
     let notifier = tokio::spawn(phylax_notify::run(system, session));
     // Let it subscribe.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -294,7 +342,8 @@ async fn events_become_notifications_and_the_watchdog_alerts() {
         (gone.title.as_str(), gone.urgency),
         ("Protection is off", 2)
     );
-    let _daemon = connection::Builder::session()
+    let _daemon = bus
+        .builder()
         .name(DAEMON_BUS_NAME)
         .serve_at(DAEMON_OBJECT_PATH, events)
         .build()
