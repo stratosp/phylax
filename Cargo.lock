@@ -641,7 +641,13 @@ dependencies = [
 name = "phylax-notify"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "phylax-core",
+ "phylax-dbus",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

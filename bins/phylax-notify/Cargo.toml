@@ -9,7 +9,17 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Signal streams for the select loop; already in the tree through zbus.
+futures-util = { version = "0.3", default-features = false }
 phylax-core.workspace = true
+phylax-dbus.workspace = true
+tokio = { version = "1", features = ["rt", "time", "signal", "macros", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio", "service"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
