@@ -323,6 +323,11 @@ impl Hooks {
             .map_err(|e| aya_err(&e))
     }
 
+    /// Removes an approval; none there is no problem.
+    pub fn disallow(&mut self, key: AllowKey) {
+        let _ = self.allow.remove(&key.to_bytes());
+    }
+
     /// Whether an approval is still in the map (single-use rules are deleted when used).
     #[must_use]
     pub fn has_allow(&self, key: AllowKey) -> bool {

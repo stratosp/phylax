@@ -461,3 +461,21 @@ Rejected: trusting, in the kernel, whatever pacman writes during a window (new r
 signature check), and pausing blocking during repository updates (malware already present could
 wait for one, T09).
 
+
+## Addendum (1 January 2027): loading stored approvals (#68)
+
+`phylaxd` reads the stored rules at start and on every refresh (`Reload()` asks for one) and
+writes those that still apply into `ALLOW`.
+
+- A rule applies while the program at its path still has the approved BLAKE3 hash. The kernel
+  key is that file's identity and the watched location that holds the rule's path, so it covers
+  the whole location, as section 5 says.
+- The key leaves out the inode generation, which user space cannot read. Device, inode, change
+  time and size remain.
+- "Allow once" is marked used in the database when it is handed to the kernel, so a reload or a
+  restart never gives it twice. If it is then not used within five minutes, or `phylaxd`
+  restarts first, the person is asked again.
+- An interpreter (by file name) is never allowed "always": the helper refuses it and the loader
+  skips it (T06).
+- The rule's user is the owner of the file. A write by another user, such as root writing into a
+  home folder, does not match and is asked about again.

@@ -7,19 +7,22 @@
 //!
 //! Afterwards [`Protection::refresh`] keeps the maps true (see [`super::refresh`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use phylax_bpf_abi::{exec_flag, mode};
+use phylax_bpf_abi::{AllowKey, AllowVal, SINGLE_USE, UNLIMITED_USES, exec_flag, mode};
 use phylax_core::config::Watch;
 use phylax_core::paths::WatchedPaths;
 use phylax_core::roles::{Role, role};
 use phylax_core::roots::Roots;
 use phylax_pkgtrust::verify::Verifier;
 use phylax_pkgtrust::{Options, PackageIndex, PackageRef, SyncDatabases};
+use phylax_store::{Store, Viewer};
+use rustix::time::{ClockId, clock_gettime};
 use tracing::{info, warn};
 
 use super::devs::Mounts;
@@ -27,6 +30,7 @@ use super::hooks::Records;
 use super::hooks::{Hooks, load};
 use super::installed::{LogTail, from_repositories};
 use super::refresh::{Identity, Ledger, Program, Refresh, both_names, gone};
+use super::rules;
 use super::watchmap::{self, Plan};
 use crate::refusals::Locations;
 
@@ -59,6 +63,10 @@ pub struct Protection {
     ledger: Ledger,
     /// What pacman has logged since the trusted set was last brought up to date.
     log: LogTail,
+    /// The "always" approvals in the kernel.
+    always: HashMap<[u8; AllowKey::SIZE], AllowKey>,
+    /// The "allow once" approvals handed to the kernel, with when each ends.
+    once: HashMap<[u8; AllowKey::SIZE], u64>,
     /// Paths already reported as not fully covered.
     reported: BTreeSet<String>,
     /// Where the watched identities are, shared with the recorder.
@@ -97,6 +105,8 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protecti
         plan: Plan::default(),
         ledger: Ledger::default(),
         log: LogTail::new(roots.var.join(PACMAN_LOG)),
+        always: HashMap::new(),
+        once: HashMap::new(),
         reported: BTreeSet::new(),
         places: Arc::default(),
     };
@@ -105,6 +115,7 @@ pub fn attach(roots: &Roots, watch: &Watch, state_dir: &Path) -> Result<Protecti
     if let Err(e) = protection.refresh_trusted() {
         warn!("cannot list the trusted programs: {e}");
     }
+    protection.refresh_rules();
     let hooks = &mut protection.hooks;
     hooks
         .set_mode(mode::AUDIT)
@@ -148,6 +159,76 @@ impl Protection {
         if let Err(e) = trusted {
             warn!("cannot refresh the trusted programs: {e}");
         }
+        self.refresh_rules();
+    }
+
+    /// Makes the kernel's approvals match the stored ones. A failure is logged.
+    fn refresh_rules(&mut self) {
+        if let Err(e) = self.load_rules() {
+            warn!("cannot load the approvals: {e}");
+        }
+    }
+
+    /// Loads the stored approvals that still apply and takes out "always" ones that no longer
+    /// do. An "allow once" is marked used as it is handed over, so it is given only once.
+    fn load_rules(&mut self) -> Result<(), String> {
+        let store = Store::open(self.state_dir.join("state.db")).map_err(|e| e.to_string())?;
+        let rules = store
+            .list_allow_rules(Viewer::All)
+            .map_err(|e| e.to_string())?;
+        let mounts = Mounts::read(&self.roots.proc)
+            .map_err(|e| format!("cannot read the mount table: {e}"))?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let ticks = clock_gettime(ClockId::Monotonic);
+        let monotonic = u64::try_from(ticks.tv_sec).unwrap_or(0) * 1_000_000_000
+            + u64::try_from(ticks.tv_nsec).unwrap_or(0);
+        let roots = &self.roots;
+        let wanted = rules::wanted(
+            &rules,
+            &self.plan,
+            |program, hash| rules::identify(roots, &mounts, program, hash),
+            now,
+        );
+        let mut always = HashMap::new();
+        for w in wanted {
+            let bytes = w.key.to_bytes();
+            let mut val = AllowVal {
+                uid: w.uid,
+                uses_left: UNLIMITED_USES,
+                expires_ns: 0,
+            };
+            if let Some(left) = w.expires_in {
+                // One is already waiting: this one stays for later.
+                let waiting = self.once.get(&bytes).is_some_and(|&end| end > monotonic);
+                if waiting && self.hooks.has_allow(w.key) {
+                    continue;
+                }
+                if store
+                    .consume_allow_rule(&w.rule.key, now)
+                    .map_err(|e| e.to_string())?
+                    .is_none()
+                {
+                    continue;
+                }
+                val.uses_left = SINGLE_USE;
+                val.expires_ns = monotonic + left * 1_000_000_000;
+                self.once.insert(bytes, val.expires_ns);
+            } else {
+                always.insert(bytes, w.key);
+            }
+            self.hooks
+                .allow(w.key, val)
+                .map_err(|e| format!("cannot write an approval: {e}"))?;
+        }
+        for (bytes, key) in &self.always {
+            if !always.contains_key(bytes) {
+                self.hooks.disallow(*key);
+            }
+        }
+        self.always = always;
+        Ok(())
     }
 
     /// Makes the watch maps match the files as they are now.
@@ -371,15 +452,17 @@ fn flags_of(program: &Path) -> u32 {
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
+    use std::io::Lines;
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::os::unix::fs::PermissionsExt as _;
-    use std::process::{ChildStdin, Command, Stdio};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use sha2::{Digest as _, Sha256};
 
     use phylax_bpf_abi::{TaskState, task_flag, trust};
+    use phylax_store::{AllowKey as StoreKey, NewAllowRule, Scope};
 
     use super::super::hooks::tests::{BTF, SERIAL, object_path, skip_reason};
     use super::super::seed::start_ticks_of;
@@ -482,22 +565,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_upgraded_program_is_not_refused_once_pacman_has_logged_it() {
-        // T07, T10: issue #137. Privileged, as the tests in `hooks` are.
-        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(why) = skip_reason() {
-            assert!(
-                std::env::var_os("PHYLAX_REQUIRE_BPF").is_none(),
-                "PHYLAX_REQUIRE_BPF is set but: {why}"
-            );
-            eprintln!("skipping: {why}");
-            return;
-        }
+    /// Why the privileged tests cannot run here; a failure if they are required.
+    fn cannot_run() -> bool {
+        let Some(why) = skip_reason() else {
+            return false;
+        };
+        assert!(
+            std::env::var_os("PHYLAX_REQUIRE_BPF").is_none(),
+            "PHYLAX_REQUIRE_BPF is set but: {why}"
+        );
+        eprintln!("skipping: {why}");
+        true
+    }
+
+    /// A tree with the folders a guarded system needs, and one repository offering `systemd`.
+    fn system_tree(name: &str) -> (Tree, Roots) {
         let tree = Tree(
             std::env::var_os("PHYLAX_TEST_DIR")
                 .map_or_else(std::env::temp_dir, PathBuf::from)
-                .join(format!("phylax-upgrade-{}", std::process::id())),
+                .join(format!("phylax-{name}-{}", std::process::id())),
         );
         let root = tree.0.clone();
         let _ = fs::remove_dir_all(&root);
@@ -505,6 +591,7 @@ mod tests {
             "etc/profile.d",
             "usr/bin",
             "var/lib/pacman/sync",
+            "var/lib/pacman/local",
             "var/log",
             "state",
         ] {
@@ -517,27 +604,32 @@ mod tests {
             sync_database("systemd-2-1/desc"),
         )
         .unwrap();
-        let shell = fs::read("/bin/sh").unwrap();
-        install_manager(&root, "1-1", &shell);
         let mut roots = Roots::under(&root);
         roots.proc = "/proc".into();
+        (tree, roots)
+    }
 
+    /// The loaded programs guarding `roots` in enforce mode, with this test counting as a
+    /// login session.
+    fn guard(roots: &Roots) -> Protection {
         let mut protection = Protection {
             hooks: load(&object_path(), Path::new(BTF)).unwrap(),
             roots: roots.clone(),
             watch: Watch::default(),
-            state_dir: root.join("state"),
+            state_dir: roots.root.join("state"),
             plan: Plan::default(),
             ledger: Ledger::default(),
             log: LogTail::new(roots.var.join(PACMAN_LOG)),
+            always: HashMap::new(),
+            once: HashMap::new(),
             reported: BTreeSet::new(),
             places: Arc::default(),
         };
         protection.refresh_watch().unwrap();
         protection.refresh_trusted().unwrap();
-        // This process counts as a login session, which the program it starts inherits. Its
+        // This process counts as a login session, which the programs it starts inherit. Its
         // program and its parents' are listed too: judging again reads what each one runs.
-        trust_ancestors(&mut protection.hooks, &roots);
+        trust_ancestors(&mut protection.hooks, roots);
         let pid = std::process::id();
         let ticks = start_ticks_of(Path::new("/proc"), pid).unwrap();
         let session = TaskState {
@@ -548,43 +640,140 @@ mod tests {
         protection.hooks.seed_task(pid, ticks, session).unwrap();
         protection.hooks.set_mode(mode::ENFORCE).unwrap();
         protection.hooks.attach().unwrap();
+        protection
+    }
+
+    /// A shell, run from a path in the tree, that writes where it is told.
+    struct Writer {
+        child: Child,
+        orders: ChildStdin,
+        answers: Lines<BufReader<ChildStdout>>,
+        watched: PathBuf,
+    }
+
+    impl Writer {
+        fn run(program: &Path, roots: &Roots) -> Self {
+            let mut child = Command::new(program)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            Self {
+                orders: child.stdin.take().unwrap(),
+                answers: BufReader::new(child.stdout.take().unwrap()).lines(),
+                child,
+                watched: roots.etc.join("profile.d"),
+            }
+        }
+
+        /// Whether it could create `name` in the watched folder.
+        fn writes(&mut self, name: &str) -> bool {
+            let path = self.watched.join(name);
+            writeln!(self.orders, "echo > {}; echo done", path.display()).unwrap();
+            self.answers.next().unwrap().unwrap();
+            path.exists()
+        }
+
+        fn stop(mut self) {
+            drop(self.orders);
+            self.child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stored_approval_lets_its_program_write_and_taking_it_away_stops_it() {
+        // T06: issue #68. Privileged, as the tests in `hooks` are.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("approval");
+        let shell = fs::read("/bin/sh").unwrap();
+        let program = roots.root.join("usr/bin/app");
+        fs::write(&program, &shell).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut protection = guard(&roots);
+        let store = Store::open(roots.root.join("state/state.db")).unwrap();
+        let rule = |scope| NewAllowRule {
+            key: StoreKey {
+                path: "/etc/profile.d/wanted".into(),
+                blake3: String::new(),
+                owner_uid: 0,
+                program: "/usr/bin/app".into(),
+                program_blake3: blake3::hash(&shell).to_hex().to_string(),
+            },
+            scope,
+            created_by_uid: 0,
+            created_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        };
+
+        let mut app = Writer::run(&program, &roots);
+        let refused = !app.writes("before");
+        let id = store.add_allow_rule(&rule(Scope::Always)).unwrap();
+        protection.refresh(Refresh::Watch);
+        let always = app.writes("one") && app.writes("two");
+        store.delete_allow_rule(id).unwrap();
+        protection.refresh(Refresh::Watch);
+        let taken_away = !app.writes("after");
+
+        store.add_allow_rule(&rule(Scope::Once)).unwrap();
+        protection.refresh(Refresh::Watch);
+        let first = app.writes("once");
+        let second = !app.writes("twice");
+        protection.refresh(Refresh::Watch);
+        let not_again = !app.writes("reloaded");
+
+        // Open the gate before anything can fail.
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        app.stop();
+        assert!(refused, "nothing approved yet");
+        assert!(always, "always allow");
+        assert!(taken_away, "the rule was removed");
+        assert!(first, "allow once");
+        assert!(second, "once is once");
+        assert!(not_again, "a reload does not give it again");
+    }
+
+    #[test]
+    fn an_upgraded_program_is_not_refused_once_pacman_has_logged_it() {
+        // T07, T10: issue #137. Privileged, as the tests in `hooks` are.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("upgrade");
+        let shell = fs::read("/bin/sh").unwrap();
+        install_manager(&roots.root, "1-1", &shell);
+        let mut protection = guard(&roots);
         let mut window = protection.hooks.pacman_switch();
 
-        let manager = root.join("usr/bin/manager");
-        let mut child = Command::new(&manager)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut orders = child.stdin.take().unwrap();
-        let mut answers = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut write = |orders: &mut ChildStdin, name: &str| {
-            let path = root.join("etc/profile.d").join(name);
-            writeln!(orders, "echo > {}; echo done", path.display()).unwrap();
-            answers.next().unwrap().unwrap();
-            path.exists()
-        };
-        assert!(write(&mut orders, "before"), "the old program is trusted");
+        let manager = roots.root.join("usr/bin/manager");
+        let mut running = Writer::run(&manager, &roots);
+        let old = running.writes("before");
 
         window(true);
-        install_manager(&root, "2-1", &[&shell[..], b"new"].concat());
-        writeln!(orders, "exec {}", manager.display()).unwrap();
+        install_manager(&roots.root, "2-1", &[&shell[..], b"new"].concat());
+        writeln!(running.orders, "exec {}", manager.display()).unwrap();
         // The shell must not read the next order before it has run itself again.
         std::thread::sleep(std::time::Duration::from_secs(3));
-        assert!(!write(&mut orders, "early"), "not listed yet");
+        let early = running.writes("early");
 
         fs::write(
-            root.join("var/log/pacman.log"),
+            roots.var.join(PACMAN_LOG),
             "[2027-01-01T08:32:21+0000] [ALPM] upgraded systemd (1-1 -> 2-1)\n",
         )
         .unwrap();
         protection.refresh(Refresh::Installed);
-        let allowed = write(&mut orders, "listed");
+        let listed = running.writes("listed");
         // Open the gate before anything can fail.
         protection.hooks.set_mode(mode::OFF).unwrap();
-        drop(orders);
-        child.wait().unwrap();
-        assert!(allowed, "the upgraded program counts as what it is");
+        running.stop();
+        assert!(old, "the old program is trusted");
+        assert!(!early, "not listed yet");
+        assert!(listed, "the upgraded program counts as what it is");
     }
 }

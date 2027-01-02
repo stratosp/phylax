@@ -653,9 +653,12 @@ impl FileId {
 impl AllowKey {
     /// Size in bytes.
     pub const SIZE: usize = 48;
-    /// The key for a program at a location.
+    /// The key for a program at a location. The inode generation is left out: user space,
+    /// which loads stored approvals, cannot read it. The change time and size tell a reused
+    /// inode number apart.
     #[must_use]
-    pub const fn new(file: FileId, watch_id: u32) -> Self {
+    pub const fn new(mut file: FileId, watch_id: u32) -> Self {
+        file.generation = 0;
         Self {
             file,
             watch_id,
