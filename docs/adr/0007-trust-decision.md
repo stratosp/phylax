@@ -489,3 +489,20 @@ refused and writes are still recorded. With no daemon running there is nothing a
 helper reports success. If the daemon cannot do it, the helper says to stop the service.
 
 The block comes back when `phylaxd` starts again, including a restart after a crash.
+
+## Addendum (2 January 2027): brokers, links first (#81, T01)
+
+Section 6.2 is built in two steps. This is the in-kernel one.
+
+- `BROKER` describes the program a task runs and is not inherited. Section 1 copies the record
+  to children, and `systemd` starts nearly everything, so an inherited mark would have judged
+  most programs as brokers.
+- A trusted broker's `symlink` into the blocked tier is judged by its target, as section 6.2
+  says. Only brokers with an unbroken trusted chain reach this; others are refused already.
+- A broker, like an interpreter, is never allowed "always": the rule would name the broker, and
+  so cover whoever asks it.
+
+Consequences: `systemctl enable` or `link` of a unit outside the shipped folders, a local one
+in `/etc/systemd/system` or `/usr/local` included, is refused in enforce mode until approved,
+also during a pacman window. Not yet built: judging the content of what a broker writes
+(a crontab, an autostart entry) and reverting it.

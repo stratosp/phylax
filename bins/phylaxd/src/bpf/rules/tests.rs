@@ -95,9 +95,13 @@ fn allow_once_lasts_five_minutes_and_is_not_given_twice() {
 }
 
 #[test]
-fn an_interpreter_is_never_allowed_for_good() {
-    // T06.
-    for program in ["/usr/bin/bash", "/usr/bin/python3.14"] {
+fn an_interpreter_or_a_broker_is_never_allowed_for_good() {
+    // T06, and T01 for brokers.
+    for program in [
+        "/usr/bin/bash",
+        "/usr/bin/python3.14",
+        "/usr/lib/systemd/systemd",
+    ] {
         let rules = [rule("/etc/crontab", program, Scope::Always, 0)];
         assert!(wanted(&rules, &plan(), any, 0).is_empty(), "{program}");
         let once = [rule("/etc/crontab", program, Scope::Once, 0)];

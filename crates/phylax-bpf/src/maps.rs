@@ -85,3 +85,8 @@ pub const COUNT_DROPPED: u32 = 0;
 pub const COUNT_SUPPRESSED: u32 = 1;
 /// `COUNTERS` slot: operations judged (watched hits that reached the decision).
 pub const COUNT_JUDGED: u32 = 2;
+
+/// Whether the symlink this CPU is about to judge points outside what packages ship. Set by
+/// the `inode_symlink` programs just before the decision reads it.
+#[map(name = "LINK_FOREIGN")]
+pub static LINK_FOREIGN: PerCpuArray<u32> = PerCpuArray::with_max_entries(1, 0);

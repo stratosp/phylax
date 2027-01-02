@@ -263,7 +263,8 @@ fn step(at: u64, record: *mut TaskRecord, level: u32) -> u64 {
         flags |= task_flag::TERMINAL;
         store(walk.unmet, 0);
     }
-    if image.flags & exec_flag::BROKER != 0 {
+    // Being a broker is about the program a process runs, not what its parents run.
+    if level == 0 && image.flags & exec_flag::BROKER != 0 {
         flags |= task_flag::BROKER;
     }
     if image.flags & exec_flag::PACMAN != 0 {
@@ -310,7 +311,7 @@ fn inherit(record: *mut TaskRecord, walk: &Walk, known: *const TaskRecord, level
             copy_id(&raw mut (*record).cur.culprit, &raw const (*state).culprit);
         }
     } else if chain == trust::TRUSTED {
-        let granted = theirs & (task_flag::TERMINAL | task_flag::BROKER | task_flag::PACMAN);
+        let granted = theirs & (task_flag::TERMINAL | task_flag::PACMAN);
         if theirs & task_flag::TERMINAL != 0 {
             store(walk.unmet, 0);
         }
@@ -478,6 +479,8 @@ fn judge_image(next: *mut TaskState, bprm: u64, image: &Image) {
                 taint(next, culprit_kind::INTERPRETER, &raw const image.id);
             }
         }
+        // Being a broker is about the image that runs: `systemd` starts nearly everything.
+        (*next).flags &= !task_flag::BROKER;
         // Only a chain that is still trusted can pass on what a trusted program grants.
         if (*next).trust == trust::TRUSTED {
             if image.flags & exec_flag::TERMINAL != 0 {
@@ -699,6 +702,16 @@ pub fn standing(task: u64, pacman_window: bool, critical: bool, culprit: &mut Fi
         // SAFETY: as above.
         copy_id(culprit, unsafe { &raw const (*owner).culprit });
         u32::from(recorded) << 8
+    }
+}
+
+/// Whether the program `task` runs writes on behalf of others (ADR 0007 section 6.2).
+#[inline(always)]
+pub fn is_broker(task: u64) -> bool {
+    match TASKS.get_ptr(&task) {
+        // SAFETY: the pointer comes from a map lookup, valid for this program run.
+        Some(record) => unsafe { (*record).cur.flags & task_flag::BROKER != 0 },
+        None => false,
     }
 }
 
