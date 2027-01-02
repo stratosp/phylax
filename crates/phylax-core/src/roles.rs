@@ -46,6 +46,13 @@ const TERMINALS: &[&str] = &[
     "screen",
 ];
 
+/// Whether the program called `name` may only ever be allowed once: an interpreter runs whatever
+/// it is given and a broker writes for whoever asks, so "always" would cover anyone (T06, T01).
+#[must_use]
+pub fn once_only(name: &str) -> bool {
+    matches!(role(name), Some(Role::Interpreter | Role::Broker))
+}
+
 /// The role of the program called `name` (a file name, not a path), if it has one.
 #[must_use]
 pub fn role(name: &str) -> Option<Role> {

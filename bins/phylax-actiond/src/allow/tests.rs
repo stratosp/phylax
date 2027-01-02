@@ -295,6 +295,18 @@ async fn repeated_requests_share_one_prompt() {
 }
 
 #[tokio::test]
+async fn a_broker_is_only_allowed_once() {
+    // T01: it writes for whoever asks it.
+    let t = Tree::new();
+    fs::write(t.dir.join("usr/bin/systemd"), "manager").unwrap();
+    let id = t.event(UNIT, 0, Some("/usr/bin/systemd"), true);
+    let yes = fake(true);
+    let e = t.allow(ADMIN, &yes, id, "always").await.unwrap_err();
+    assert!(e.to_string().contains("allowed once"), "{e}");
+    assert!(t.allow(ADMIN, &yes, id, "once").await.unwrap());
+}
+
+#[tokio::test]
 async fn an_interpreter_is_only_allowed_once() {
     // T06: it runs whatever script it is given.
     let t = Tree::new();

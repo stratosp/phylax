@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use phylax_bpf_abi::{AllowKey, FileId, kind};
-use phylax_core::roles::{Role, role};
+use phylax_core::roles::once_only;
 use phylax_core::roots::Roots;
 use phylax_store::{AllowRule, Scope};
 
@@ -95,13 +95,12 @@ fn hash(path: &Path) -> Option<String> {
     }
 }
 
-/// An interpreter stands for whatever script it is given, so it is never allowed for good.
-fn interpreter(program: &str) -> bool {
+/// Whether the program at `program` is never allowed for good ([`once_only`]).
+fn only_once(program: &str) -> bool {
     Path::new(program)
         .file_name()
         .and_then(|n| n.to_str())
-        .and_then(role)
-        == Some(Role::Interpreter)
+        .is_some_and(once_only)
 }
 
 /// The kernel rules the stored `rules` call for at `now` (Unix seconds): one for each program
@@ -115,7 +114,7 @@ pub fn wanted<'a>(
     let mut found: BTreeMap<[u8; AllowKey::SIZE], Wanted<'a>> = BTreeMap::new();
     for rule in rules {
         let expires_in = match rule.scope {
-            Scope::Always if !interpreter(&rule.key.program) => None,
+            Scope::Always if !only_once(&rule.key.program) => None,
             Scope::Always => continue,
             Scope::Once => {
                 let left = (rule.created_at + ONCE_SECS).saturating_sub(now);

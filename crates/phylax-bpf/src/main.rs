@@ -167,6 +167,7 @@ pub fn inode_symlink(ctx: LsmContext) -> i32 {
     if current_mode() == mode::OFF {
         return 0;
     }
+    judge::note_link(ctx.arg(2));
     on_new(hook::INODE_SYMLINK, ctx.arg(0), ctx.arg(1))
 }
 
@@ -176,6 +177,7 @@ pub fn inode_symlink_idmap(ctx: LsmContext) -> i32 {
     if current_mode() == mode::OFF {
         return 0;
     }
+    judge::note_link(ctx.arg(3));
     on_new(hook::INODE_SYMLINK, ctx.arg(1), ctx.arg(2))
 }
 

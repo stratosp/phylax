@@ -440,6 +440,44 @@ impl RecentKey {
     }
 }
 
+/// Bytes of a symlink's target looked at, including the closing NUL.
+pub const LINK_TARGET_LEN: usize = EXEC_NAME_BYTES;
+
+/// Whether a broker may make a link to this NUL-terminated target (ADR 0007 section 6.2;
+/// threat T01): `/dev/null` (a mask), or an absolute path under a folder that packages ship
+/// units and entries in, with no `..` segment. A target too long to see whole is not accepted.
+#[must_use]
+pub fn packaged_link_target(target: &[u8; LINK_TARGET_LEN]) -> bool {
+    if target.starts_with(b"/dev/null\0") {
+        return true;
+    }
+    if !(target.starts_with(b"/usr/lib/systemd/")
+        || target.starts_with(b"/usr/share/")
+        || target.starts_with(b"/lib/systemd/"))
+    {
+        return false;
+    }
+    // How much of `..` the current segment is: its dots so far, or 3 for any other name.
+    let mut dots = 0u8;
+    for (at, &byte) in target.iter().enumerate() {
+        match byte {
+            b'/' | 0 => {
+                if dots == 2 {
+                    return false;
+                }
+                if byte == 0 {
+                    // The last byte is where a longer target is cut off.
+                    return at < LINK_TARGET_LEN - 1;
+                }
+                dots = 0;
+            }
+            b'.' if dots < 2 => dots += 1,
+            _ => dots = 3,
+        }
+    }
+    false
+}
+
 /// Bytes of a program's path kept in `EXEC_NAMES`, including the closing NUL.
 pub const EXEC_NAME_BYTES: usize = 256;
 
@@ -1037,5 +1075,48 @@ mod tests {
         let record = TaskRecord::from_bytes(image);
         assert_eq!(record.cur, state);
         assert_eq!(record.next, TaskState::default());
+    }
+
+    fn link(target: &str) -> bool {
+        let mut buf = [0u8; LINK_TARGET_LEN];
+        let n = target.len().min(LINK_TARGET_LEN - 1);
+        buf[..n].copy_from_slice(&target.as_bytes()[..n]);
+        packaged_link_target(&buf)
+    }
+
+    #[test]
+    fn a_broker_may_only_link_to_what_packages_ship() {
+        // T01: issue #81, ADR 0007 section 6.2.
+        for ok in [
+            "/usr/lib/systemd/system/a.service",
+            "/usr/lib/systemd/user/pipewire.service",
+            "/usr/share/applications/org.kde.konsole.desktop",
+            "/lib/systemd/system/a.service",
+            "/usr/share/..hidden/x",
+            "/dev/null",
+        ] {
+            assert!(link(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/tmp/x.service",
+            "/home/alice/x.service",
+            "x.service",
+            "../../usr/lib/systemd/system/a.service",
+            "usr/lib/systemd/system/a.service",
+            "/usr/lib/systemd/../../../tmp/x.service",
+            "/usr/share/..",
+            "/usr/share",
+            "/usr/local/share/x.desktop",
+            "/dev/null/x",
+            "/dev/nul",
+            "/etc/systemd/system/local.service",
+        ] {
+            assert!(!link(bad), "{bad}");
+        }
+        let mut long = [b'a'; LINK_TARGET_LEN];
+        long[..11].copy_from_slice(b"/usr/share/");
+        long[LINK_TARGET_LEN - 1] = 0;
+        assert!(!packaged_link_target(&long), "cut off");
     }
 }

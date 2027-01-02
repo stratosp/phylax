@@ -20,14 +20,14 @@ use aya_ebpf::helpers::{
 use phylax_bpf_abi::{
     AllowKey, AllowVal, CFG_MODE, CFG_PACMAN, EPERM, Event, MAX_DEPTH, MissingKey, NAME_HASH_INIT,
     NAME_MAX_BYTES, RecentKey, RecentVal, UNLIMITED_USES, WatchKey, WatchVal, flags, kind, mode,
-    name_hash_finish, name_hash_step, tier, verdict,
+    name_hash_finish, name_hash_step, tier, verdict, culprit_kind, hook, packaged_link_target,
 };
 
-use crate::kread::{Identity, dentry_inode, identity, ptr_field, u32_at};
+use crate::kread::{self, Identity, dentry_inode, identity, ptr_field, u32_at};
 use crate::trust;
 use crate::maps::{
-    ALLOW, CONFIG, COUNT_DROPPED, COUNT_JUDGED, COUNT_SUPPRESSED, COUNTERS, EVENTS, MISSING,
-    RECENT, WATCH, WATCH_DEVS,
+    ALLOW, CONFIG, COUNT_DROPPED, COUNT_JUDGED, COUNT_SUPPRESSED, COUNTERS, EVENTS, LINK_FOREIGN,
+    MISSING, NAME_SCRATCH, RECENT, WATCH, WATCH_DEVS,
 };
 use crate::offsets::{self as off, get};
 
@@ -216,6 +216,30 @@ fn rule_allows(key: &AllowKey, rule: *mut AllowVal, uid: u32, now: u64) -> bool 
     ALLOW.remove(key).is_ok()
 }
 
+/// Looks at the target of the symlink being made, for [`decide`]. One that cannot be read is
+/// not a packaged one.
+#[inline(never)]
+pub fn note_link(target: u64) {
+    let (Some(slot), Some(foreign)) = (NAME_SCRATCH.get_ptr_mut(0), LINK_FOREIGN.get_ptr_mut(0))
+    else {
+        return;
+    };
+    // SAFETY: this CPU's slot, a live map value for this program run.
+    let buf = unsafe { &mut *slot };
+    // SAFETY: the helper copies at most `buf.len()` bytes and stops at the NUL; a bad address
+    // is an `Err`.
+    let read = unsafe { bpf_probe_read_kernel_str_bytes(target as *const u8, buf) }.is_ok();
+    let packaged = read && packaged_link_target(buf);
+    // SAFETY: this CPU's slot, as above.
+    unsafe { *foreign = u32::from(!packaged) };
+}
+
+#[inline(always)]
+fn link_is_foreign() -> bool {
+    // A missing value counts as foreign: fail closed.
+    !matches!(LINK_FOREIGN.get(0), Some(foreign) if *foreign == 0)
+}
+
 /// Decides one operation that is about the watched location `hit`; returns 0 to allow or
 /// `-EPERM` to refuse. `dentry` names the object for the event.
 #[inline(never)]
@@ -236,9 +260,15 @@ pub fn decide(hook: u8, hit: &Hit, dentry: u64) -> i32 {
     let critical = hit.val.flags & flags::CRITICAL != 0;
     let standing = trust::standing(task, window, critical, &mut culprit);
     let allowed = standing & 0xff;
-    let ckind = (standing >> 8) as u8;
+    let mut ckind = (standing >> 8) as u8;
     if allowed == trust::ALLOW_TRUSTED {
-        return 0;
+        // A broker writes for whoever asked, so its chain says nothing: a link is judged by
+        // where it points (T01).
+        if hook != hook::INODE_SYMLINK || !trust::is_broker(task) || !link_is_foreign() {
+            return 0;
+        }
+        culprit = kread::current_exe(task);
+        ckind = culprit_kind::EXECUTABLE;
     }
     let uid = bpf_get_current_uid_gid() as u32;
     // SAFETY: a plain helper call with no arguments.

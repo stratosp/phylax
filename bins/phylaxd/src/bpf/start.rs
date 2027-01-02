@@ -744,6 +744,95 @@ mod tests {
         assert!(not_again, "a reload does not give it again");
     }
 
+    /// Puts a copy of `from` at `name` in the tree and lists it with `flags`.
+    fn listed(protection: &mut Protection, name: &str, from: &str, flags: u32) -> PathBuf {
+        let program = protection.roots.root.join(name);
+        fs::copy(from, &program).unwrap();
+        let meta = fs::metadata(&program).unwrap();
+        let dev = Mounts::read(&protection.roots.proc)
+            .unwrap()
+            .device(&program, meta.dev())
+            .unwrap()
+            .id;
+        protection
+            .hooks
+            .trust_exec(dev, meta.ino(), flags, 0)
+            .unwrap();
+        program
+    }
+
+    #[test]
+    fn a_broker_may_not_link_a_startup_folder_to_an_unpackaged_file() {
+        // T01: issue #81. Privileged, as the tests in `hooks` are.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("broker");
+        let mut protection = guard(&roots);
+        let broker = listed(
+            &mut protection,
+            "usr/bin/systemd",
+            "/bin/ln",
+            exec_flag::BROKER,
+        );
+        let plain = listed(&mut protection, "usr/bin/ln", "/bin/ln", 0);
+        let links = |program: &Path, target: &str, name: &str| {
+            Command::new(program)
+                .arg("-s")
+                .arg(target)
+                .arg(roots.etc.join("profile.d").join(name))
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+
+        let foreign = links(&broker, "/tmp/x.service", "foreign");
+        let climbing = links(&broker, "/usr/share/../../tmp/x", "climbing");
+        let shipped = links(&broker, "/usr/lib/systemd/system/a.service", "shipped");
+        let masked = links(&broker, "/dev/null", "masked");
+        let own = links(&plain, "/tmp/x.service", "own");
+
+        // Open the gate before anything can fail.
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        assert!(!foreign, "a link to a file nobody packaged");
+        assert!(!climbing, "a path that climbs out");
+        assert!(shipped, "a link to a packaged unit");
+        assert!(masked, "a mask");
+        assert!(own, "only brokers are judged on the target");
+    }
+
+    #[test]
+    fn what_a_broker_starts_is_not_a_broker() {
+        // T01: issue #81. systemd starts nearly everything.
+        let _guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if cannot_run() {
+            return;
+        }
+        let (_tree, roots) = system_tree("child");
+        let mut protection = guard(&roots);
+        let broker = listed(
+            &mut protection,
+            "usr/bin/systemd",
+            "/usr/bin/env",
+            exec_flag::BROKER | exec_flag::TRAMPOLINE,
+        );
+        let plain = listed(&mut protection, "usr/bin/ln", "/bin/ln", 0);
+
+        let made = Command::new(&broker)
+            .arg(&plain)
+            .args(["-s", "/tmp/x.service"])
+            .arg(roots.etc.join("profile.d/child"))
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+
+        protection.hooks.set_mode(mode::OFF).unwrap();
+        assert!(made, "a program a broker started is judged as itself");
+    }
+
     #[test]
     fn after_unblocking_nothing_is_refused_even_after_a_refresh() {
         // T07: issue #68. Privileged, as the tests in `hooks` are.
